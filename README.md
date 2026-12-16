@@ -2,6 +2,12 @@
 
 一款基于百度贴吧客户端协议（`aiotieba` + BLCP 实时长连接）与 `pywebview` 开发的 Windows 电脑端百度贴吧「吧频」桌面应用，支持打包为独立的单文件可执行程序（`.exe`）。
 
+## 直接下载（一键使用，无需安装 Python）
+
+前往 [Releases 页面](https://github.com/jackeychan-pixel/Tieba-Channel-Desktop/releases/latest) 或直接点击下方链接下载 Windows 独立可执行文件，下载后双击即可运行：
+
+- **[下载 TiebaChannel.exe (v1.0.0)](https://github.com/jackeychan-pixel/Tieba-Channel-Desktop/releases/download/v1.0.0/TiebaChannel.exe)**（Windows 10 / 11，约 22.6 MB，不含任何个人数据）
+
 ## 功能特性
 
 - **多种登录方式**
