@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>贴吧吧频 Desktop</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- 左一栏：贴吧导航 -->
+    <aside class="sidebar-forums">
+      <div class="brand-header">
+        <div class="brand-logo">吧</div>
+        <div class="brand-info">
+          <div class="brand-title">贴吧吧频</div>
+          <div class="brand-sub">Desktop Client</div>
+        </div>
+        <button id="btnTheme" class="icon-btn" title="切换深色/浅色主题">◐</button>
+      </div>
+
+      <div class="forum-search-box">
+        <input id="inputJumpForum" type="text" placeholder="输入吧名直达吧频..." autocomplete="off" />
+        <button id="btnJumpForum" class="btn-primary btn-sm">直达</button>
+      </div>
+
+      <div class="sidebar-scroll">
+        <section class="nav-section" id="sectionRecent" style="display:none;">
+          <div class="section-title">最近访问的吧频</div>
+          <div id="listRecentRooms" class="nav-list"></div>
+        </section>
+
+        <section class="nav-section" id="sectionPinned" style="display:none;">
+          <div class="section-title">收藏的贴吧</div>
+          <div id="listPinnedForums" class="nav-list"></div>
+        </section>
+
+        <section class="nav-section">
+          <div class="section-header">
+            <span class="section-title">我关注的贴吧</span>
+            <button id="btnRefreshForums" class="icon-btn icon-btn-xs" title="刷新关注列表">↻</button>
+          </div>
+          <div class="filter-box">
+            <input id="inputFilterForums" type="text" placeholder="筛选已关注贴吧..." autocomplete="off" />
+          </div>
+          <div id="listFollowForums" class="nav-list">
+            <div class="empty-hint">请先登录百度贴吧账号</div>
+          </div>
+        </section>
+      </div>
+
+      <div class="user-footer">
+        <div class="user-card" id="userCard">
+          <img id="selfAvatar" class="avatar avatar-sm" src="" alt="" style="display:none;" />
+          <div id="selfAvatarPlaceholder" class="avatar avatar-sm avatar-placeholder">?</div>
+          <div class="user-meta">
+            <div id="selfName" class="user-name">未登录</div>
+            <div id="selfStatus" class="user-status">
+              <span class="status-dot offline" id="statusDot"></span>
+              <span id="statusText">点击登录</span>
+            </div>
+          </div>
+        </div>
+        <div class="user-actions">
+          <button id="btnSettings" class="icon-btn" title="设置">⚙</button>
+          <button id="btnAuthAction" class="icon-btn" title="登录 / 切换账号">⇄</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 左二栏：当前贴吧的吧频列表 -->
+    <aside class="sidebar-rooms">
+      <div class="rooms-header">
+        <div class="rooms-header-main">
+          <div id="currentForumName" class="rooms-forum-name">选择一个贴吧</div>
+          <div id="currentForumSub" class="rooms-forum-sub">点击左侧贴吧查看吧频</div>
+        </div>
+        <div class="rooms-header-actions">
+          <button id="btnPinForum" class="icon-btn" title="收藏当前贴吧" style="display:none;">☆</button>
+          <button id="btnRefreshRooms" class="icon-btn" title="刷新吧频列表" style="display:none;">↻</button>
+        </div>
+      </div>
+      <div id="listRooms" class="rooms-list">
+        <div class="empty-state-sm">
+          <div class="empty-icon">#</div>
+          <div>选择贴吧或顶部输入吧名<br />即可浏览该吧的全部吧频</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 主聊天区 -->
+    <main class="chat-main">
+      <header class="chat-header">
+        <div class="chat-header-left">
+          <img id="chatRoomAvatar" class="avatar avatar-sm" src="" alt="" style="display:none;" />
+          <span id="chatRoomHash" class="channel-hash">#</span>
+          <div>
+            <div class="chat-title-row">
+              <span id="chatRoomName" class="chat-room-name">欢迎使用贴吧吧频电脑端</span>
+              <span id="chatForumBadge" class="badge" style="display:none;"></span>
+            </div>
+            <div id="chatRoomMeta" class="chat-room-meta">登录百度贴吧账号后，从左侧选择贴吧与吧频开始实时聊天</div>
+          </div>
+        </div>
+        <div class="chat-header-right">
+          <div id="syncBadge" class="sync-badge" style="display:none;">
+            <span class="status-dot online"></span>
+            <span id="syncBadgeText">实时同步中</span>
+          </div>
+          <button id="btnToggleFilter" class="icon-btn" title="筛选特定成员历史发言" style="display:none;">🔍</button>
+          <button id="btnRefreshMsgs" class="icon-btn" title="手动刷新消息" style="display:none;">↻</button>
+          <button id="btnToggleDrawer" class="icon-btn" title="吧频信息与管理" style="display:none;">☰</button>
+        </div>
+      </header>
+
+      <!-- 特定成员 / 关键词历史发言筛选条 -->
+      <div id="msgFilterBar" class="msg-filter-bar hidden">
+        <div class="filter-bar-row">
+          <select id="selectFilterMember" class="filter-select" title="选择频道成员">
+            <option value="">全部成员</option>
+          </select>
+          <input id="inputFilterMemberText" type="text" class="filter-input" placeholder="输入成员昵称或 UID..." autocomplete="off" />
+          <input id="inputFilterKeyword" type="text" class="filter-input" placeholder="发言关键词（选填）..." autocomplete="off" />
+          <button id="btnFilterLoadMore" class="btn-ghost btn-xs" title="拉取更早的历史发言以扩大筛选范围">加载更早</button>
+          <button id="btnClearFilter" class="btn-ghost btn-xs">重置</button>
+        </div>
+        <div id="filterSummary" class="filter-summary"></div>
+      </div>
+
+      <div id="chatMessages" class="chat-messages">
+        <div class="welcome-panel">
+          <div class="welcome-logo">吧频</div>
+          <h2>百度贴吧吧频 · 电脑客户端</h2>
+          <p>基于百度贴吧协议与 BLCP 实时长连接，让你在 Windows 电脑端流畅使用贴吧吧频聊天、@吧友、调用吧群机器人以及管理禁言。</p>
+          <div class="welcome-actions">
+            <button id="btnWelcomeLogin" class="btn-primary">登录百度贴吧账号</button>
+          </div>
+        </div>
+      </div>
+
+      <footer class="chat-composer" id="chatComposer" style="display:none;">
+        <div id="emojiPickerPopover" class="emoji-popover hidden">
+          <div class="emoji-popover-header">
+            <span>贴吧常用表情</span>
+            <span class="emoji-popover-tip">点击插入到输入框</span>
+          </div>
+          <div id="emojiPickerGrid" class="emoji-grid"></div>
+        </div>
+        <div id="pendingImageBar" class="pending-image-bar hidden">
+          <img id="pendingImagePreview" class="pending-image-thumb" src="" alt="待发送图片" />
+          <div class="pending-image-meta">
+            <div id="pendingImageName" class="pending-image-name">image.png</div>
+            <div class="pending-image-tip">点击右侧「发送」或按 Enter 发送图片（也可直接 Ctrl+V 粘贴截图）</div>
+          </div>
+          <button id="btnClearPendingImage" class="icon-btn icon-btn-xs" title="取消图片">✕</button>
+        </div>
+        <div id="composerTags" class="composer-tags" style="display:none;"></div>
+        <div class="composer-box">
+          <button id="btnEmojiPicker" class="icon-btn" title="插入贴吧表情">😊</button>
+          <button id="btnPickImage" class="icon-btn" title="发送图片（也支持粘贴或拖拽图片）">🖼</button>
+          <input id="inputImageFile" type="file" accept="image/*" style="display:none;" />
+          <textarea
+            id="inputMessage"
+            rows="1"
+            placeholder="发送消息或 Ctrl+V 粘贴图片到吧频... (Enter 发送，Shift+Enter 换行)"
+          ></textarea>
+          <button id="btnSendMsg" class="btn-primary btn-send">发送</button>
+        </div>
+      </footer>
+    </main>
+
+    <!-- 右侧信息抽屉 -->
+    <aside id="infoDrawer" class="info-drawer collapsed">
+      <div class="drawer-header">
+        <span>吧频详情</span>
+        <button id="btnCloseDrawer" class="icon-btn icon-btn-xs">✕</button>
+      </div>
+      <div class="drawer-scroll">
+        <section class="drawer-card">
+          <div class="drawer-card-title">频道公告</div>
+          <div id="drawerAnnounce" class="drawer-announce">暂无公告</div>
+          <div class="drawer-kv">
+            <span>房间 ID</span>
+            <span id="drawerRoomId">-</span>
+          </div>
+          <div class="drawer-kv">
+            <span>成员人数</span>
+            <span id="drawerMemberNum">-</span>
+          </div>
+          <div class="drawer-kv">
+            <span>发言门槛</span>
+            <span id="drawerThreshold">-</span>
+          </div>
+        </section>
+
+        <section class="drawer-card" id="drawerRobotsCard" style="display:none;">
+          <div class="drawer-card-title">吧群机器人与技能</div>
+          <div id="drawerRobotsList" class="robot-list"></div>
+        </section>
+
+        <section class="drawer-card">
+          <div class="drawer-card-header">
+            <span class="drawer-card-title">禁言列表（吧务）</span>
+            <button id="btnLoadBlocks" class="btn-ghost btn-xs">刷新</button>
+          </div>
+          <div id="drawerBlocksList" class="blocks-list">
+            <div class="empty-hint">点击刷新加载禁言用户</div>
+          </div>
+        </section>
+      </div>
+    </aside>
+  </div>
+
+  <!-- 登录模态框 -->
+  <div id="modalLogin" class="modal-overlay hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>登录百度贴吧账号</h3>
+        <button class="icon-btn icon-btn-xs" data-close-modal="modalLogin">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="login-tabs">
+          <button id="tabBaiduLogin" class="login-tab active" data-login-tab="baidu">百度账号登录（推荐）</button>
+          <button id="tabCookieLogin" class="login-tab" data-login-tab="cookie">手动输入 Cookie</button>
+        </div>
+
+        <!-- 方式一：内置百度官方登录窗口 -->
+        <div id="panelBaiduLogin" class="login-panel">
+          <div class="native-login-box">
+            <div class="native-login-icon">度</div>
+            <div class="native-login-title">官方页面安全登录</div>
+            <p class="native-login-desc">
+              点击下方按钮将弹出百度官方登录窗口，支持 <strong>百度/贴吧 App 扫码</strong>、<strong>账号密码</strong> 或 <strong>手机验证码</strong> 登录。登录完成后会自动获取凭证并关闭窗口，无需手动提取 Cookie。
+            </p>
+            <label class="checkbox-row" style="justify-content:center;margin-bottom:10px;">
+              <input id="chkRememberBaidu" type="checkbox" checked />
+              <span>记住登录状态到本地，下次打开自动登录</span>
+            </label>
+            <label class="checkbox-row" style="justify-content:center;margin-bottom:16px;">
+              <input id="chkClearCookies" type="checkbox" />
+              <span>切换新账号（打开前清除窗口历史登录态）</span>
+            </label>
+            <button id="btnOpenBaiduLogin" class="btn-primary btn-block">打开百度账号登录窗口</button>
+            <div id="baiduLoginWaiting" class="waiting-hint hidden">
+              正在等待你在百度登录窗口中完成登录...
+            </div>
+          </div>
+        </div>
+
+        <!-- 方式二：手动输入 Cookie -->
+        <div id="panelCookieLogin" class="login-panel hidden">
+          <div class="form-group">
+            <label for="inputBduss">BDUSS <span class="required">*</span></label>
+            <textarea id="inputBduss" rows="3" placeholder="粘贴百度贴吧 Cookie 中的 BDUSS 值"></textarea>
+          </div>
+          <div class="form-group">
+            <label for="inputStoken">STOKEN <span class="optional">（选填，部分管理功能需要）</span></label>
+            <input id="inputStoken" type="text" placeholder="粘贴 Cookie 中的 STOKEN 值" />
+          </div>
+          <label class="checkbox-row">
+            <input id="chkRemember" type="checkbox" checked />
+            <span>记住登录凭证到本地（仅保存在本机用户目录，下次自动登录）</span>
+          </label>
+          <details class="help-details">
+            <summary>如何获取 BDUSS 和 STOKEN？</summary>
+            <ol>
+              <li>在电脑浏览器中打开并登录 <code>tieba.baidu.com</code></li>
+              <li>按 <code>F12</code> 打开开发者工具，切换到 <strong>Application（应用程序）</strong> → <strong>Cookies</strong> → <code>https://tieba.baidu.com</code></li>
+              <li>在列表中找到 <code>BDUSS</code>（以及可选的 <code>STOKEN</code>），双击复制其 Value 粘贴到上方即可</li>
+            </ol>
+          </details>
+        </div>
+
+        <div id="loginError" class="error-banner hidden"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-ghost" data-close-modal="modalLogin">取消</button>
+        <button id="btnDoLogin" class="btn-primary hidden">登录并连接</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 设置模态框 -->
+  <div id="modalSettings" class="modal-overlay hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>应用设置</h3>
+        <button class="icon-btn icon-btn-xs" data-close-modal="modalSettings">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="checkbox-row">
+          <input id="chkAutoPoll" type="checkbox" checked />
+          <span>开启增量轮询兜底（在 BLCP 长连接之外定时同步，防止漏消息）</span>
+        </label>
+        <div class="form-group" style="margin-top:12px;">
+          <label for="inputPollInterval">同步间隔（秒，1.5 ~ 30）</label>
+          <input id="inputPollInterval" type="number" min="1.5" max="30" step="0.5" value="3.5" />
+        </div>
+        <div class="divider"></div>
+        <div class="settings-logout-row">
+          <div>
+            <div class="settings-label">账号管理</div>
+            <div class="settings-desc">退出登录并清除本地保存的 BDUSS</div>
+          </div>
+          <button id="btnLogout" class="btn-danger btn-sm">退出登录</button>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-ghost" data-close-modal="modalSettings">关闭</button>
+        <button id="btnSaveSettings" class="btn-primary">保存设置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 禁言模态框 -->
+  <div id="modalBlock" class="modal-overlay hidden">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h3>禁言用户</h3>
+        <button class="icon-btn icon-btn-xs" data-close-modal="modalBlock">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="block-target-tip">目标用户：<strong id="blockTargetName">-</strong></p>
+        <div class="form-group">
+          <label for="selectBlockDuration">禁言时长</label>
+          <select id="selectBlockDuration">
+            <option value="1h">1 小时</option>
+            <option value="12h">12 小时</option>
+            <option value="1d">1 天</option>
+            <option value="7d">7 天</option>
+            <option value="15d">15 天</option>
+            <option value="30d">30 天</option>
+          </select>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-ghost" data-close-modal="modalBlock">取消</button>
+        <button id="btnConfirmBlock" class="btn-danger">确认禁言</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 给发言贴表情浮层 -->
+  <div id="reactionPopover" class="reaction-popover hidden">
+    <div id="reactionEmojiRow" class="reaction-emoji-row"></div>
+    <label class="reaction-sync-opt">
+      <input id="chkSyncReaction" type="checkbox" />
+      <span>同时以 @TA 发送到吧频</span>
+    </label>
+  </div>
+
+  <!-- 原始消息结构查看模态框 -->
+  <div id="modalRawMsg" class="modal-overlay hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>消息原始结构（已脱敏）</h3>
+        <button class="icon-btn icon-btn-xs" data-close-modal="modalRawMsg">✕</button>
+      </div>
+      <div class="modal-body">
+        <pre id="rawMsgContent" class="raw-msg-pre"></pre>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-ghost" data-close-modal="modalRawMsg">关闭</button>
+        <button id="btnCopyRawMsg" class="btn-primary">一键复制 JSON</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 图片灯箱 -->
+  <div id="imageLightbox" class="lightbox hidden">
+    <img id="lightboxImg" src="" alt="预览图片" />
+  </div>
+
+  <!-- Toast 容器 -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
