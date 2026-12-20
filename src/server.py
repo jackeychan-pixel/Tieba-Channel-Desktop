@@ -48,6 +48,8 @@ class ChannelWebServer:
         self._native_login_launcher = native_login_launcher
         self._ws_clients: set[web.WebSocketResponse] = set()
         self._img_session: aiohttp.ClientSession | None = None
+        self._auto_logging_in: bool = False
+        self._auto_login_task: asyncio.Task[None] | None = None
         self.service.on_event(self.broadcast)
 
     async def broadcast(self, event: dict[str, Any]) -> None:
@@ -98,6 +100,7 @@ class ChannelWebServer:
         app.router.add_post("/api/rooms/{room_id}/send_image", self._handle_send_image)
         app.router.add_post("/api/rooms/{room_id}/send_image_url", self._handle_send_image_url)
         app.router.add_post("/api/rooms/{room_id}/withdraw", self._handle_withdraw)
+        app.router.add_post("/api/rooms/{room_id}/withdraw_batch", self._handle_withdraw_batch)
 
         # 表情收藏夹
         app.router.add_get("/api/stickers", self._handle_get_stickers)
@@ -128,18 +131,29 @@ class ChannelWebServer:
             auto_poll=self.config.get("auto_poll", True),
             poll_interval=self.config.get("poll_interval", 3.5),
         )
-        # 如果已保存 BDUSS，尝试后台自动登录
+        # 如果已保存 BDUSS，尝试后台自动登录（带重试）
         saved_bduss = self.config.get("bduss", "")
         saved_stoken = self.config.get("stoken", "")
         if saved_bduss:
-            asyncio.create_task(self._try_auto_login(saved_bduss, saved_stoken))
+            self._auto_logging_in = True
+            self._auto_login_task = asyncio.create_task(self._try_auto_login(saved_bduss, saved_stoken))
 
     async def _try_auto_login(self, bduss: str, stoken: str) -> None:
+        self._auto_logging_in = True
         try:
-            await self.service.login(bduss, stoken)
-            await self.broadcast({"type": "status", "data": self.service.get_status()})
-        except Exception as exc:
-            logger.warning("Auto login failed: %s", exc)
+            for attempt in range(3):
+                try:
+                    await self.service.login(bduss, stoken)
+                    self._auto_logging_in = False
+                    await self.broadcast({"type": "status", "data": self._build_status_payload()})
+                    return
+                except Exception as exc:
+                    logger.warning("Auto login attempt %d failed: %s", attempt + 1, exc)
+                    if attempt < 2:
+                        await asyncio.sleep(1.5 * (attempt + 1))
+        finally:
+            self._auto_logging_in = False
+            await self.broadcast({"type": "status", "data": self._build_status_payload()})
 
     async def _on_cleanup(self, app: web.Application) -> None:
         for ws in list(self._ws_clients):
@@ -174,8 +188,9 @@ class ChannelWebServer:
             self._ws_clients.discard(ws)
         return ws
 
-    async def _handle_status(self, request: web.Request) -> web.Response:
+    def _build_status_payload(self) -> dict[str, Any]:
         status = self.service.get_status()
+        status["auto_logging_in"] = self._auto_logging_in
         status["supports_native_login"] = self._native_login_launcher is not None
         status["config"] = {
             "theme": self.config.get("theme", "dark"),
@@ -186,7 +201,10 @@ class ChannelWebServer:
             "auto_poll": self.config.get("auto_poll", True),
             "poll_interval": self.config.get("poll_interval", 3.5),
         }
-        return _json_ok(status)
+        return status
+
+    async def _handle_status(self, request: web.Request) -> web.Response:
+        return _json_ok(self._build_status_payload())
 
     async def _handle_baidu_login(self, request: web.Request) -> web.Response:
         if self._native_login_launcher is None:
@@ -273,10 +291,21 @@ class ChannelWebServer:
             return _json_err(str(exc), status=400)
 
     async def _handle_follow_forums(self, request: web.Request) -> web.Response:
+        # 如果启动时正在自动登录，最多等待 6 秒让自动登录完成，避免竞态导致“尚未登录”报错
+        if not self.service.is_logged_in and self._auto_login_task and not self._auto_login_task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(self._auto_login_task), timeout=6.0)
+            except Exception:
+                pass
         try:
             forums = await self.service.get_follow_forums()
+            if forums:
+                self.config.update(cached_follow_forums=forums)
             return _json_ok(forums)
         except Exception as exc:
+            cached = self.config.get("cached_follow_forums", [])
+            if cached and self.service.is_logged_in:
+                return _json_ok(cached)
             return _json_err(str(exc), status=400)
 
     async def _handle_search_forum(self, request: web.Request) -> web.Response:
@@ -480,6 +509,19 @@ class ChannelWebServer:
         except Exception as exc:
             return _json_err(str(exc), status=400)
 
+    async def _handle_withdraw_batch(self, request: web.Request) -> web.Response:
+        try:
+            room_id = int(request.match_info["room_id"])
+            body = await request.json()
+            fid = int(body.get("fid") or self.service.get_status().get("active_fid") or 0)
+            msg_ids = [int(x) for x in (body.get("msg_ids") or []) if int(x) > 0]
+            if not msg_ids:
+                return _json_err("请选择要撤回的消息")
+            result = await self.service.withdraw_batch(fid, room_id, msg_ids[:50])
+            return _json_ok(result)
+        except Exception as exc:
+            return _json_err(str(exc), status=400)
+
     async def _handle_get_blocks(self, request: web.Request) -> web.Response:
         try:
             room_id = int(request.match_info["room_id"])
@@ -496,8 +538,12 @@ class ChannelWebServer:
             body = await request.json()
             fid = int(body.get("fid") or self.service.get_status().get("active_fid") or 0)
             user_id = int(body["user_id"])
-            duration = str(body.get("duration") or "1h")
-            result = await self.service.block_user(fid, room_id, user_id, duration)
+            duration = str(body.get("duration") or "1d")
+            also_forum_block = bool(body.get("also_forum_block", False))
+            reason = str(body.get("reason") or "")
+            result = await self.service.block_user(
+                fid, room_id, user_id, duration, also_forum_block=also_forum_block, reason=reason
+            )
             return _json_ok(result)
         except Exception as exc:
             return _json_err(str(exc), status=400)

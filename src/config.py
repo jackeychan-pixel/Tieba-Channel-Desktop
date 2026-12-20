@@ -51,6 +51,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "pinned_forums": [],
     "recent_rooms": [],
     "favorite_stickers": [],
+    "cached_follow_forums": [],
     "poll_interval": 3.5,
     "auto_poll": True,
 }

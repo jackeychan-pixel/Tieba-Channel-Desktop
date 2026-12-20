@@ -299,6 +299,79 @@ def _is_withdrawn_msg(
     return False
 
 
+def _extract_quote_info(
+    content: dict[str, Any], inner: dict[str, Any], body: dict[str, Any], ext: dict[str, Any]
+) -> dict[str, Any] | None:
+    """提取贴吧吧频消息中的引用回复信息（被引用发送者、被引用文本、被引用 msg_id）。"""
+    quote_keys = (
+        "quote", "quote_info", "quote_msg", "quote_content",
+        "reply", "reply_info", "reply_msg", "reply_to",
+        "refer_msg", "ref_msg", "origin_msg", "reference",
+    )
+
+    def _parse_quote_obj(q: Any) -> dict[str, Any] | None:
+        if isinstance(q, str) and q.strip().startswith("{"):
+            q = _try_json_loads(q)
+        if not isinstance(q, dict) or not q:
+            return None
+        q_uid = _safe_int(q.get("user_id") or q.get("uid") or q.get("from_uid"))
+        q_mid = _safe_int(q.get("msg_id") or q.get("msgid") or q.get("quote_msg_id") or q.get("reply_msg_id"))
+        q_name = str(
+            q.get("user_name")
+            or q.get("name_show")
+            or q.get("nick_name")
+            or q.get("username")
+            or q.get("name")
+            or q.get("author")
+            or ""
+        ).strip()
+        q_text = str(
+            q.get("text")
+            or q.get("content")
+            or q.get("msg")
+            or q.get("abstract")
+            or q.get("summary")
+            or ""
+        ).strip()
+        if q_text.startswith("{") and q_text.endswith("}"):
+            sub = _try_json_loads(q_text)
+            q_text = str(sub.get("text") or sub.get("content") or "").strip()
+        if not q_text and not q_mid:
+            return None
+        return {
+            "msg_id": q_mid,
+            "user_id": q_uid,
+            "user_name": q_name,
+            "text": q_text,
+        }
+
+    # 1. 优先从 body、ext.content、ext、inner、content 中查找结构化引用对象
+    ext_content = ext.get("content")
+    if isinstance(ext_content, str):
+        ext_content = _try_json_loads(ext_content)
+    containers = [body, ext_content if isinstance(ext_content, dict) else {}, ext, inner, content]
+    for c in containers:
+        if not isinstance(c, dict):
+            continue
+        for k in quote_keys:
+            if k in c and c[k]:
+                parsed = _parse_quote_obj(c[k])
+                if parsed:
+                    return parsed
+
+    # 2. 兼容平铺字段（quote_text / quote_user_name / quote_msg_id）
+    for c in containers:
+        if not isinstance(c, dict):
+            continue
+        qt = str(c.get("quote_text") or c.get("reply_text") or c.get("refer_text") or "").strip()
+        qn = str(c.get("quote_user_name") or c.get("quote_name") or c.get("reply_user_name") or "").strip()
+        qmid = _safe_int(c.get("quote_msg_id") or c.get("reply_msg_id") or c.get("refer_msg_id"))
+        if qt or qmid:
+            return {"msg_id": qmid, "user_id": 0, "user_name": qn, "text": qt}
+
+    return None
+
+
 def _parse_msg_envelope(content: dict[str, Any]) -> dict[str, Any]:
     """深度解析贴吧吧频消息的嵌套 JSON（content -> text -> ext / content_body）。"""
     inner = _try_json_loads(content.get("text"))
@@ -366,8 +439,9 @@ def _parse_msg_envelope(content: dict[str, Any]) -> dict[str, Any]:
     )
     is_vip = bool(_safe_int(inner.get("vip") or ext.get("is_vip")))
 
-    # 5. 识别帖子转发 / 分享卡片
+    # 5. 识别帖子转发 / 分享卡片 与 引用回复
     share_card = _extract_share_card(content, inner, body, ext)
+    quote_info = _extract_quote_info(content, inner, body, ext)
 
     # 6. 提取消息正文中的图片/贴纸（刻意避开 ext.main_data 中的徽章/等级小图标；如果是转发卡片则不再重复显示默认占位图）
     images: list[str] = []
@@ -403,6 +477,7 @@ def _parse_msg_envelope(content: dict[str, Any]) -> dict[str, Any]:
         "level": level,
         "is_vip": is_vip,
         "share_card": share_card,
+        "quote": quote_info,
         "images": images,
         "has_reaction": has_reaction,
         "reactions": reactions,
@@ -546,17 +621,8 @@ def _extract_display_text(msg: ChatroomMsg, env: dict[str, Any] | None = None) -
         if title:
             return f"【分享】{title}" + (f"\n{abstract}" if abstract and abstract != title else "")
 
-        # 引用回复
-        quote_obj = body.get("quote") or body.get("reply") or body.get("origin_msg") or ext.get("quote")
+        # 正文文本（引用信息已由 quote 字段单独结构化渲染，不再重复拼入正文）
         main_txt = str(body.get("text") or body.get("content") or body.get("msg") or "").strip()
-        if isinstance(quote_obj, dict):
-            q_name = str(quote_obj.get("name") or quote_obj.get("user_name") or "").strip()
-            q_text = str(quote_obj.get("text") or quote_obj.get("content") or "").strip()
-            if q_text:
-                prefix = f"「{q_name}: {q_text}」\n" if q_name else f"「{q_text}」\n"
-                if main_txt:
-                    return prefix + main_txt
-                return prefix.strip()
         if main_txt:
             return main_txt
 
@@ -793,24 +859,74 @@ class TiebaChannelService:
     # ---------- 贴吧与吧频列表 ----------
 
     async def get_follow_forums(self) -> list[dict[str, Any]]:
+        """获取当前账号关注的贴吧列表（自动重试 + get_follow_forums 备用接口兜底）。"""
         client = self._require_client()
-        res = await client.get_self_follow_forums()
-        if _get_err(res):
-            raise RuntimeError(f"获取关注贴吧失败：{_get_err(res)}")
-        forums = [
-            {
-                "fid": f.fid,
-                "fname": f.fname,
-                "level": f.level,
-                "is_signed": f.is_signed,
-                "member_count": f.member_count,
-                "thread_num": f.thread_num,
-                "hot_num": f.hot_num,
-            }
-            for f in res.objs
-        ]
-        forums.sort(key=lambda x: (-x["level"], -x["hot_num"]))
-        return forums
+        last_err: Any = None
+
+        # 1. 主接口 get_self_follow_forums，失败时自动重试一次
+        for attempt in range(2):
+            try:
+                res = await client.get_self_follow_forums()
+                if not _get_err(res) and res.objs:
+                    forums = [
+                        {
+                            "fid": f.fid,
+                            "fname": f.fname,
+                            "level": f.level,
+                            "is_signed": f.is_signed,
+                            "member_count": f.member_count,
+                            "thread_num": f.thread_num,
+                            "hot_num": f.hot_num,
+                        }
+                        for f in res.objs
+                    ]
+                    forums.sort(key=lambda x: (-x["level"], -x["hot_num"]))
+                    return forums
+                last_err = _get_err(res) or "返回列表为空"
+            except Exception as exc:
+                last_err = exc
+            if attempt == 0:
+                await asyncio.sleep(0.8)
+
+        # 2. 备用接口：通过当前登录用户 user_id / portrait 分页拉取 get_follow_forums
+        uid_or_portrait = (
+            (self._self_info or {}).get("user_id")
+            or (self._self_info or {}).get("portrait")
+            or ""
+        )
+        if uid_or_portrait:
+            try:
+                fallback_forums: list[dict[str, Any]] = []
+                seen_fids: set[int] = set()
+                for pn in range(1, 5):
+                    fres = await client.get_follow_forums(uid_or_portrait, pn=pn, rn=50)
+                    if _get_err(fres):
+                        last_err = _get_err(fres)
+                        break
+                    for f in fres.objs:
+                        if f.fid in seen_fids:
+                            continue
+                        seen_fids.add(f.fid)
+                        fallback_forums.append(
+                            {
+                                "fid": f.fid,
+                                "fname": f.fname,
+                                "level": f.level,
+                                "is_signed": False,
+                                "member_count": 0,
+                                "thread_num": 0,
+                                "hot_num": 0,
+                            }
+                        )
+                    if not fres.has_more:
+                        break
+                if fallback_forums:
+                    fallback_forums.sort(key=lambda x: (-x["level"], x["fname"]))
+                    return fallback_forums
+            except Exception as exc:
+                last_err = exc
+
+        raise RuntimeError(f"获取关注贴吧失败：{last_err}")
 
     async def resolve_forum(self, fname: str) -> dict[str, Any]:
         """根据吧名解析贴吧基础信息（支持搜索任意贴吧）。"""
@@ -1276,12 +1392,22 @@ class TiebaChannelService:
             "is_vip": is_vip,
         }
 
-    async def _serialize_msg(self, msg: ChatroomMsg) -> dict[str, Any]:
+    async def _serialize_msg(self, msg: ChatroomMsg, room_id: int = 0) -> dict[str, Any]:
         content = msg.content or {}
         env = _parse_msg_envelope(content)
         sender = await self._resolve_user_brief(msg.user_id, env)
         images = env["images"]
         share_card = env["share_card"]
+        quote = dict(env["quote"]) if isinstance(env.get("quote"), dict) else None
+        # 如果引用里只有 msg_id 缺少正文或昵称，尝试从本频道历史缓存中补全
+        if quote and quote.get("msg_id") and room_id:
+            ref_msg = self._history_store.get(room_id, {}).get(int(quote["msg_id"]))
+            if ref_msg:
+                if not quote.get("user_name"):
+                    quote["user_name"] = ref_msg.get("sender", {}).get("nick_name", "")
+                if not quote.get("text"):
+                    quote["text"] = ref_msg.get("text") or ("[图片]" if ref_msg.get("images") else "")
+
         is_withdrawn = _is_withdrawn_msg(msg, content, env["inner"], env["body"], env["ext"], images, share_card)
 
         if is_withdrawn:
@@ -1309,6 +1435,7 @@ class TiebaChannelService:
             "text": text,
             "images": images,
             "share_card": share_card,
+            "quote": quote,
             "has_reaction": env["has_reaction"],
             "reactions": env["reactions"],
             "create_time": msg.create_time or int(time.time()),
@@ -1361,6 +1488,8 @@ class TiebaChannelService:
     async def _sync_room_messages(self, room_id: int, push_new: bool = False) -> list[dict[str, Any]]:
         client = self._require_client()
         store = self._load_room_history(room_id)
+        prev_max_id = max(store.keys()) if store else 0
+
         res = await client.get_chatroom_msgs(room_id)
         if _get_err(res):
             if push_new:
@@ -1383,7 +1512,7 @@ class TiebaChannelService:
                 oldest_key = next(iter(raw_map))
                 raw_map.pop(oldest_key, None)
 
-            item = await self._serialize_msg(m)
+            item = await self._serialize_msg(m, room_id=room_id)
             if m.msg_id not in store:
                 changed = True
             store[m.msg_id] = item
@@ -1391,10 +1520,35 @@ class TiebaChannelService:
                 seen.add(m.msg_id)
                 new_items.append(item)
 
+        # 自动补洞机制：若离开频道期间产生超过 60 条消息断层（min_fetched_id > prev_max_id），自动向前无缝补齐！
+        if prev_max_id > 0 and sorted_objs:
+            min_fetched_id = sorted_objs[0].msg_id
+            if min_fetched_id > prev_max_id:
+                cursor_id = min_fetched_id
+                for _ in range(15):  # 最多补 15 页（约 900 条），防止无限请求
+                    try:
+                        older_res = await self.load_older_messages(room_id, cursor_id, count=60)
+                        older_msgs = older_res.get("messages") or []
+                        if not older_msgs:
+                            break
+                        changed = True
+                        for om in older_msgs:
+                            if om["msg_id"] > prev_max_id:
+                                new_items.append(om)
+                        next_cursor = older_msgs[0]["msg_id"]
+                        if next_cursor <= prev_max_id or next_cursor >= cursor_id:
+                            break
+                        cursor_id = next_cursor
+                        await asyncio.sleep(0.15)
+                    except Exception as exc:
+                        logger.debug("Gap fill for room %s stopped: %s", room_id, exc)
+                        break
+
         if changed:
             self._save_room_history(room_id)
 
         if push_new and new_items:
+            new_items.sort(key=lambda m: (m.get("create_time", 0), m.get("msg_id", 0)))
             await self._emit(
                 {
                     "type": "new_messages",
@@ -1439,7 +1593,7 @@ class TiebaChannelService:
             if m.msg_id >= before_msg_id:
                 continue
             raw_map[m.msg_id] = m
-            item = await self._serialize_msg(m)
+            item = await self._serialize_msg(m, room_id=room_id)
             store[m.msg_id] = item
             seen.add(m.msg_id)
             older_items.append(item)
@@ -1710,7 +1864,46 @@ class TiebaChannelService:
         )
         return {"ok": True}
 
-    # ---------- 禁言管理 ----------
+    async def withdraw_batch(self, fid: int, room_id: int, msg_ids: list[int]) -> dict[str, Any]:
+        """管理员批量撤回指定消息（带限流保护间隔）。"""
+        client = self._require_client()
+        raw_map = self._raw_msg_cache.get(room_id, {})
+        success = 0
+        failed = 0
+        errors: list[str] = []
+
+        for idx, mid in enumerate(msg_ids):
+            raw_msg = raw_map.get(int(mid))
+            if raw_msg is None:
+                failed += 1
+                errors.append(f"#{mid}: 不在当前会话缓存中")
+                continue
+            try:
+                if not raw_msg.content.get("portrait"):
+                    env = _parse_msg_envelope(raw_msg.content or {})
+                    if env["portrait"]:
+                        raw_msg.content["portrait"] = env["portrait"]
+                res = await client.withdraw_chatroom_msg(fid, room_id, raw_msg)
+                if _get_err(res):
+                    failed += 1
+                    errors.append(f"#{mid}: {_get_err(res)}")
+                else:
+                    success += 1
+                    await self._emit({"type": "message_withdrawn", "room_id": room_id, "msg_id": int(mid)})
+            except Exception as exc:
+                failed += 1
+                errors.append(f"#{mid}: {exc}")
+            if idx < len(msg_ids) - 1:
+                await asyncio.sleep(0.35)
+
+        return {
+            "total": len(msg_ids),
+            "success": success,
+            "failed": failed,
+            "errors": errors[:5],
+        }
+
+    # ---------- 禁言与封禁管理 ----------
 
     async def get_blocks(self, room_id: int, pn: int = 1, rn: int = 20) -> dict[str, Any]:
         client = self._require_client()
@@ -1735,13 +1928,36 @@ class TiebaChannelService:
             "has_more": res.has_more,
         }
 
-    async def block_user(self, fid: int, room_id: int, user_id: int, duration_key: str = "1h") -> dict[str, Any]:
+    async def block_user(
+        self,
+        fid: int,
+        room_id: int,
+        user_id: int,
+        duration_key: str = "1d",
+        also_forum_block: bool = False,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        """吧频禁言（支持 1小时/12小时/1天/7天/15天/30天长期），并可选同步贴吧全吧封禁。"""
         client = self._require_client()
-        duration = BLOCK_DURATION_MAP.get(duration_key, ChatroomBlockDuration.HOUR_1)
+        mapped_key = "30d" if duration_key == "long" else duration_key
+        duration = BLOCK_DURATION_MAP.get(mapped_key, ChatroomBlockDuration.DAY_1)
         res = await client.block_chatroom_user(fid, room_id, user_id, duration=duration)
         if _get_err(res):
-            raise RuntimeError(f"禁言失败：{_get_err(res)}")
-        return {"ok": True}
+            raise RuntimeError(f"吧频禁言失败：{_get_err(res)}")
+
+        forum_block_msg = ""
+        if also_forum_block and fid:
+            forum_days = 10 if mapped_key in ("15d", "30d") else (3 if mapped_key == "7d" else 1)
+            try:
+                fres = await client.block(fid, user_id, day=forum_days, reason=reason or "吧频违规封禁")
+                if _get_err(fres):
+                    forum_block_msg = f"（吧频已禁言，但贴吧全吧封禁失败：{_get_err(fres)}）"
+                else:
+                    forum_block_msg = f"（已同步贴吧封禁 {forum_days} 天）"
+            except Exception as exc:
+                forum_block_msg = f"（吧频已禁言，但贴吧全吧封禁异常：{exc}）"
+
+        return {"ok": True, "detail": forum_block_msg}
 
     async def unblock_user(self, fid: int, room_id: int, user_id: int = 0, portrait: str = "") -> dict[str, Any]:
         client = self._require_client()

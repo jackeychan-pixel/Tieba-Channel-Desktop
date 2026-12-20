@@ -107,12 +107,15 @@
     pendingImageFile: null, // File object
     pendingImageObjectUrl: "",
     pendingBlockUser: null, // { user_id, nick_name }
+    pendingWithdraw: null, // { mode: 'single'|'batch', msgIds: [], label: '', preview: '' }
     contextImgUrl: "",
     lightboxRawUrl: "",
     filterOpen: false,
     filterMemberKey: "", // "uid:123" or "name:xxx"
     filterMemberText: "",
     filterKeyword: "",
+    filterTimeStart: 0, // unix seconds
+    filterTimeEnd: 0,
     ws: null,
     wsReconnectTimer: null,
   };
@@ -313,6 +316,11 @@
       if (!wasLoggedIn) {
         loadFollowForums();
       }
+    } else if (data.auto_logging_in) {
+      $("selfName").textContent = "自动登录中...";
+      $("statusDot").className = "status-dot offline";
+      $("statusText").textContent = "正在连接贴吧";
+      $("listFollowForums").innerHTML = '<div class="empty-hint">正在自动登录并加载关注贴吧...</div>';
     } else {
       $("selfName").textContent = "未登录";
       $("statusDot").className = "status-dot offline";
@@ -501,12 +509,17 @@
       state.filterMemberKey = "";
       state.filterMemberText = "";
       state.filterKeyword = "";
+      state.filterTimeStart = 0;
+      state.filterTimeEnd = 0;
       state.filterOpen = false;
       $("msgFilterBar").classList.add("hidden");
+      $("adminMemberActions").classList.add("hidden");
       $("btnToggleFilter").classList.remove("active-toggle");
       $("selectFilterMember").value = "";
       $("inputFilterMemberText").value = "";
       $("inputFilterKeyword").value = "";
+      $("inputTimeStart").value = "";
+      $("inputTimeEnd").value = "";
       renderComposerTags();
 
       // 更新头部与吧频头像
@@ -739,8 +752,17 @@
 
     const hasText = Boolean(m.text && m.text.trim());
     const hasCard = Boolean(m.share_card && m.share_card.url);
-    const imageOnlyClass = !hasText && !hasCard && m.images && m.images.length ? "image-only" : "";
+    const hasQuote = Boolean(m.quote && (m.quote.text || m.quote.msg_id));
+    const imageOnlyClass = !hasText && !hasCard && !hasQuote && m.images && m.images.length ? "image-only" : "";
     const textHtml = hasText ? formatRichText(m.text) : "";
+
+    let quoteHtml = "";
+    if (hasQuote) {
+      const q = m.quote;
+      const qAuthor = q.user_name ? `<span class="msg-quote-author">回复 ${escapeHtml(q.user_name)}：</span>` : `<span class="msg-quote-author">引用回复：</span>`;
+      const qTxt = q.text ? formatRichText(q.text) : (q.msg_id ? `原消息 #${q.msg_id}` : "");
+      quoteHtml = `<div class="msg-quote" data-jump-msg-id="${q.msg_id || 0}" title="点击定位到被引用的消息"><div class="msg-quote-text">${qAuthor}${qTxt}</div></div>`;
+    }
 
     let cardHtml = "";
     if (hasCard) {
@@ -781,7 +803,7 @@
           ${levelHtml}
           <span class="msg-time" title="${formatTime(m.create_time)}">${formatTime(m.create_time)}</span>
         </div>
-        ${hasCard && !hasText ? cardHtml : `<div class="msg-bubble ${imageOnlyClass}">${textHtml}${imagesHtml}${cardHtml}</div>`}
+        ${hasCard && !hasText && !hasQuote ? cardHtml : `<div class="msg-bubble ${imageOnlyClass}">${quoteHtml}${textHtml}${imagesHtml}${cardHtml}</div>`}
         ${reactionsHtml}
       </div>
       <div class="msg-actions">${actions.join("")}</div>
@@ -811,7 +833,11 @@
 
   function isFilterActive() {
     return Boolean(
-      state.filterMemberKey || state.filterMemberText.trim() || state.filterKeyword.trim()
+      state.filterMemberKey ||
+        state.filterMemberText.trim() ||
+        state.filterKeyword.trim() ||
+        state.filterTimeStart ||
+        state.filterTimeEnd
     );
   }
 
@@ -857,6 +883,8 @@
     const memberKey = state.filterMemberKey;
     const memberTxt = state.filterMemberText.trim().toLowerCase();
     const kw = state.filterKeyword.trim().toLowerCase();
+    const tStart = state.filterTimeStart || 0;
+    const tEnd = state.filterTimeEnd || 0;
 
     return state.messages.filter((m) => {
       if (m.is_system) return false;
@@ -873,21 +901,111 @@
         const txt = (m.text || "").toLowerCase();
         const cardTitle = (m.share_card?.title || "").toLowerCase();
         const cardAbs = (m.share_card?.abstract || "").toLowerCase();
-        if (!txt.includes(kw) && !cardTitle.includes(kw) && !cardAbs.includes(kw)) {
+        const quoteTxt = (m.quote?.text || "").toLowerCase();
+        if (!txt.includes(kw) && !cardTitle.includes(kw) && !cardAbs.includes(kw) && !quoteTxt.includes(kw)) {
           return false;
         }
       }
+      if (tStart && (m.create_time || 0) < tStart) return false;
+      if (tEnd && (m.create_time || 0) > tEnd) return false;
       return true;
     });
+  }
+
+  function updateAdminMemberBar(filteredList) {
+    const bar = $("adminMemberActions");
+    if (!state.filterMemberKey || !state.filterMemberKey.startsWith("uid:")) {
+      bar.classList.add("hidden");
+      return;
+    }
+    const uid = Number(state.filterMemberKey.slice(4));
+    if (!uid) {
+      bar.classList.add("hidden");
+      return;
+    }
+    const sample = filteredList.find((m) => m.user_id === uid) || state.messages.find((m) => m.user_id === uid);
+    const nick = sample?.sender?.nick_name || `吧友 ${uid}`;
+    const withdrawableCount = filteredList.filter((m) => m.can_withdraw && !m.is_withdrawn).length;
+    $("adminMemberTargetLabel").textContent = `${nick}（当前筛选可撤回 ${withdrawableCount} 条）`;
+    $("btnBatchWithdrawMember").disabled = withdrawableCount === 0;
+    bar.classList.remove("hidden");
   }
 
   function updateFilterSummary(matchedCount) {
     const sumEl = $("filterSummary");
     if (!isFilterActive()) {
-      sumEl.textContent = `当前频道共已加载 ${state.messages.length} 条历史发言，可选择成员或输入关键词筛选`;
+      sumEl.textContent = `当前频道共已加载 ${state.messages.length} 条历史发言，可按成员、关键词或时间段筛选`;
       return;
     }
     sumEl.textContent = `筛选命中 ${matchedCount} 条发言（当前共已加载 ${state.messages.length} 条历史，点击「加载更早」可继续向前检索）`;
+  }
+
+  function scrollToAndHighlightMessage(msgId) {
+    const el = $("chatMessages").querySelector(`.msg-row[data-msg-id="${msgId}"]`);
+    if (!el) return false;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.classList.remove("msg-highlight");
+    void el.offsetWidth;
+    el.classList.add("msg-highlight");
+    return true;
+  }
+
+  async function jumpToTimePoint(targetTs) {
+    if (!state.currentRoom || !targetTs) return;
+    const btn = $("btnJumpToTime");
+    btn.disabled = true;
+    btn.textContent = "定位中...";
+    try {
+      // 如果目标时间早于当前最早已加载消息，自动向前拉取历史（最多 20 页）
+      for (let i = 0; i < 20; i++) {
+        if (!state.messages.length || !state.hasMoreOlder) break;
+        const earliestTs = state.messages[0].create_time || 0;
+        if (earliestTs <= targetTs) break;
+        const oldestMsgId = state.messages[0].msg_id;
+        const data = await api(
+          `/api/rooms/${state.currentRoom.room_id}/messages/older?before_msg_id=${oldestMsgId}&count=60`
+        );
+        const older = data.messages || [];
+        state.hasMoreOlder = Boolean(data.has_more);
+        let added = 0;
+        for (const m of older) {
+          if (!state.msgIdSet.has(m.msg_id)) {
+            state.msgIdSet.add(m.msg_id);
+            state.messages.push(m);
+            added++;
+          }
+        }
+        if (added === 0) {
+          state.hasMoreOlder = false;
+          break;
+        }
+        state.messages.sort((a, b) => (a.create_time - b.create_time) || (a.msg_id - b.msg_id));
+      }
+
+      renderAllMessages(false);
+      const list = getFilteredMessages();
+      if (!list.length) {
+        showToast("该时间段内暂无消息");
+        return;
+      }
+      // 找最接近 targetTs 的消息
+      let best = list[0];
+      let bestDiff = Math.abs((best.create_time || 0) - targetTs);
+      for (const m of list) {
+        const d = Math.abs((m.create_time || 0) - targetTs);
+        if (d < bestDiff) {
+          best = m;
+          bestDiff = d;
+        }
+      }
+      scrollToAndHighlightMessage(best.msg_id);
+      showToast(`已定位到 ${formatTime(best.create_time)} 附近的消息`, "success");
+    } catch (err) {
+      showToast(`跳转失败：${err.message}`, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "跳到该时间";
+    }
   }
 
   function renderAllMessages(forceScroll = false) {
@@ -905,6 +1023,7 @@
 
     const list = getFilteredMessages();
     updateFilterSummary(list.length);
+    updateAdminMemberBar(list);
     ensureLoadOlderBar();
 
     if (!list.length) {
@@ -1509,12 +1628,80 @@
       state.filterMemberKey = "";
       state.filterMemberText = "";
       state.filterKeyword = "";
+      state.filterTimeStart = 0;
+      state.filterTimeEnd = 0;
       $("selectFilterMember").value = "";
       $("inputFilterMemberText").value = "";
       $("inputFilterKeyword").value = "";
+      $("inputTimeStart").value = "";
+      $("inputTimeEnd").value = "";
+      $("adminMemberActions").classList.add("hidden");
       $("btnToggleFilter").classList.toggle("active-toggle", state.filterOpen);
       renderAllMessages(true);
     });
+
+    // 时间段筛选与跳转
+    const parseDateTimeInput = (val) => {
+      if (!val) return 0;
+      const ms = Date.parse(val);
+      return Number.isFinite(ms) ? Math.floor(ms / 1000) : 0;
+    };
+    $("inputTimeStart").addEventListener("change", (e) => {
+      state.filterTimeStart = parseDateTimeInput(e.target.value);
+      $("btnToggleFilter").classList.toggle("active-toggle", state.filterOpen || isFilterActive());
+      renderAllMessages(false);
+    });
+    $("inputTimeEnd").addEventListener("change", (e) => {
+      state.filterTimeEnd = parseDateTimeInput(e.target.value);
+      $("btnToggleFilter").classList.toggle("active-toggle", state.filterOpen || isFilterActive());
+      renderAllMessages(false);
+    });
+    $("btnJumpToTime").addEventListener("click", () => {
+      const ts = parseDateTimeInput($("inputTimeStart").value);
+      if (!ts) {
+        showToast("请先选择「开始时间」再点击跳转");
+        return;
+      }
+      jumpToTimePoint(ts);
+    });
+
+    // 管理员快捷批量撤回 & 快捷封禁（1天 / 长期30天）
+    $("btnBatchWithdrawMember").addEventListener("click", () => {
+      if (!state.currentRoom || !state.filterMemberKey.startsWith("uid:")) return;
+      const list = getFilteredMessages().filter((m) => m.can_withdraw && !m.is_withdrawn);
+      if (!list.length) {
+        showToast("当前筛选结果中没有可撤回的消息");
+        return;
+      }
+      const nick = list[0]?.sender?.nick_name || state.filterMemberKey;
+      state.pendingWithdraw = {
+        mode: "batch",
+        msgIds: list.map((m) => m.msg_id),
+        label: nick,
+      };
+      $("withdrawModalTitle").textContent = "确认批量撤回消息";
+      $("withdrawConfirmText").textContent = `确定要批量撤回「${nick}」的 ${list.length} 条发言吗？撤回后无法恢复。`;
+      $("withdrawPreviewBox").textContent = list
+        .slice(0, 5)
+        .map((m) => `• [${formatTime(m.create_time)}] ${m.text || "[图片/富媒体]"}`)
+        .join("\n") + (list.length > 5 ? `\n... 等共 ${list.length} 条` : "");
+      $("withdrawPreviewBox").classList.remove("hidden");
+      openModal("modalConfirmWithdraw");
+    });
+
+    const openQuickBlockForFiltered = (durationVal) => {
+      if (!state.currentRoom || !state.filterMemberKey.startsWith("uid:")) return;
+      const uid = Number(state.filterMemberKey.slice(4));
+      const sample = state.messages.find((m) => m.user_id === uid);
+      const nick = sample?.sender?.nick_name || `吧友 ${uid}`;
+      state.pendingBlockUser = { user_id: uid, nick_name: nick };
+      $("blockTargetName").textContent = nick;
+      $("selectBlockDuration").value = durationVal;
+      $("chkAlsoForumBlock").checked = false;
+      openModal("modalBlock");
+    };
+    $("btnQuickBlock1d").addEventListener("click", () => openQuickBlockForFiltered("1d"));
+    $("btnQuickBlockLong").addEventListener("click", () => openQuickBlockForFiltered("30d"));
 
     $("btnRefreshMsgs").addEventListener("click", async () => {
       if (!state.currentRoom) return;
@@ -1554,6 +1741,15 @@
         return;
       }
 
+      const quoteEl = e.target.closest("[data-jump-msg-id]");
+      if (quoteEl) {
+        const targetMid = Number(quoteEl.dataset.jumpMsgId || 0);
+        if (targetMid && !scrollToAndHighlightMessage(targetMid)) {
+          showToast("被引用的原消息不在当前已加载范围内，可点击顶部「加载更早」");
+        }
+        return;
+      }
+
       const img = e.target.closest("[data-lightbox-src]");
       if (img) {
         state.lightboxRawUrl = img.dataset.rawImg || "";
@@ -1587,18 +1783,21 @@
         renderAllMessages(true);
         showToast(`正在筛选「${name || uid}」的历史发言`);
       } else if (action === "withdraw") {
-        try {
-          await api(`/api/rooms/${state.currentRoom.room_id}/withdraw`, {
-            method: "POST",
-            body: JSON.stringify({ fid: state.currentRoom.fid, msg_id: Number(btn.dataset.msgId) }),
-          });
-          showToast("消息已撤回", "success");
-        } catch (err) {
-          showToast(err.message, "error");
-        }
+        const mid = Number(btn.dataset.msgId);
+        const msgObj = state.messages.find((m) => m.msg_id === mid);
+        const senderName = msgObj?.sender?.nick_name || "该用户";
+        const previewText = msgObj?.text || (msgObj?.images?.length ? "[图片消息]" : "[富媒体消息]");
+        state.pendingWithdraw = { mode: "single", msgIds: [mid], label: senderName };
+        $("withdrawModalTitle").textContent = "确认撤回消息";
+        $("withdrawConfirmText").textContent = `确定要撤回「${senderName}」的这条消息吗？撤回后无法恢复。`;
+        $("withdrawPreviewBox").textContent = previewText.slice(0, 120);
+        $("withdrawPreviewBox").classList.remove("hidden");
+        openModal("modalConfirmWithdraw");
       } else if (action === "block") {
         state.pendingBlockUser = { user_id: Number(btn.dataset.uid), nick_name: btn.dataset.name };
         $("blockTargetName").textContent = btn.dataset.name;
+        $("selectBlockDuration").value = "1d";
+        $("chkAlsoForumBlock").checked = false;
         openModal("modalBlock");
       } else if (action === "raw") {
         try {
@@ -1621,20 +1820,55 @@
       }
     });
 
-    // 确认禁言
+    // 确认撤回（单条 / 批量）
+    $("btnConfirmWithdraw").addEventListener("click", async () => {
+      if (!state.currentRoom || !state.pendingWithdraw) return;
+      const pw = state.pendingWithdraw;
+      const btn = $("btnConfirmWithdraw");
+      btn.disabled = true;
+      btn.textContent = pw.mode === "batch" ? "批量撤回中..." : "撤回中...";
+      try {
+        if (pw.mode === "single") {
+          await api(`/api/rooms/${state.currentRoom.room_id}/withdraw`, {
+            method: "POST",
+            body: JSON.stringify({ fid: state.currentRoom.fid, msg_id: pw.msgIds[0] }),
+          });
+          showToast("消息已撤回", "success");
+        } else {
+          const res = await api(`/api/rooms/${state.currentRoom.room_id}/withdraw_batch`, {
+            method: "POST",
+            body: JSON.stringify({ fid: state.currentRoom.fid, msg_ids: pw.msgIds }),
+          });
+          showToast(
+            `批量撤回完成：成功 ${res.success} 条` + (res.failed ? `，失败 ${res.failed} 条` : ""),
+            res.failed ? "info" : "success"
+          );
+        }
+        closeModal("modalConfirmWithdraw");
+        state.pendingWithdraw = null;
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "确认撤回";
+      }
+    });
+
+    // 确认禁言 / 封禁
     $("btnConfirmBlock").addEventListener("click", async () => {
       if (!state.currentRoom || !state.pendingBlockUser) return;
       try {
-        await api(`/api/rooms/${state.currentRoom.room_id}/block`, {
+        const res = await api(`/api/rooms/${state.currentRoom.room_id}/block`, {
           method: "POST",
           body: JSON.stringify({
             fid: state.currentRoom.fid,
             user_id: state.pendingBlockUser.user_id,
             duration: $("selectBlockDuration").value,
+            also_forum_block: $("chkAlsoForumBlock").checked,
           }),
         });
         closeModal("modalBlock");
-        showToast(`已禁言 ${state.pendingBlockUser.nick_name}`, "success");
+        showToast(`已封禁 ${state.pendingBlockUser.nick_name}${res.detail || ""}`, "success");
       } catch (err) {
         showToast(err.message, "error");
       }

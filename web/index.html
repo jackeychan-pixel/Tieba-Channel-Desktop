@@ -124,7 +124,7 @@
         <button id="btnHidePinnedAnnounce" class="icon-btn icon-btn-xs" title="暂时隐藏横幅">✕</button>
       </div>
 
-      <!-- 特定成员 / 关键词历史发言筛选条 -->
+      <!-- 特定成员 / 关键词 / 时间段历史发言筛选条 -->
       <div id="msgFilterBar" class="msg-filter-bar hidden">
         <div class="filter-bar-row">
           <select id="selectFilterMember" class="filter-select" title="选择频道成员">
@@ -134,6 +134,20 @@
           <input id="inputFilterKeyword" type="text" class="filter-input" placeholder="发言关键词（选填）..." autocomplete="off" />
           <button id="btnFilterLoadMore" class="btn-ghost btn-xs" title="拉取更早的历史发言以扩大筛选范围">加载更早</button>
           <button id="btnClearFilter" class="btn-ghost btn-xs">重置</button>
+        </div>
+        <div class="filter-bar-row">
+          <span class="filter-label">时间段：</span>
+          <input id="inputTimeStart" type="datetime-local" class="filter-input filter-time-input" title="开始时间" />
+          <span class="filter-label">至</span>
+          <input id="inputTimeEnd" type="datetime-local" class="filter-input filter-time-input" title="结束时间（选填）" />
+          <button id="btnJumpToTime" class="btn-primary btn-xs" title="自动向前拉取并跳转到开始时间附近">跳到该时间</button>
+        </div>
+        <div id="adminMemberActions" class="filter-admin-bar hidden">
+          <span class="filter-admin-tag">🛡 管理员快捷操作</span>
+          <span id="adminMemberTargetLabel" class="filter-admin-target"></span>
+          <button id="btnBatchWithdrawMember" class="btn-danger btn-xs">批量撤回已筛选发言</button>
+          <button id="btnQuickBlock1d" class="btn-ghost btn-xs">封禁 1 天</button>
+          <button id="btnQuickBlockLong" class="btn-danger btn-xs">长期封禁(30天)</button>
         </div>
         <div id="filterSummary" class="filter-summary"></div>
       </div>
@@ -354,11 +368,11 @@
     </div>
   </div>
 
-  <!-- 禁言模态框 -->
+  <!-- 禁言/封禁模态框 -->
   <div id="modalBlock" class="modal-overlay hidden">
     <div class="modal-card modal-sm">
       <div class="modal-header">
-        <h3>禁言用户</h3>
+        <h3>禁言 / 封禁成员（管理员）</h3>
         <button class="icon-btn icon-btn-xs" data-close-modal="modalBlock">✕</button>
       </div>
       <div class="modal-body">
@@ -368,16 +382,38 @@
           <select id="selectBlockDuration">
             <option value="1h">1 小时</option>
             <option value="12h">12 小时</option>
-            <option value="1d">1 天</option>
+            <option value="1d" selected>1 天</option>
             <option value="7d">7 天</option>
             <option value="15d">15 天</option>
-            <option value="30d">30 天</option>
+            <option value="30d">长期封禁（30 天，吧频最高时长）</option>
           </select>
         </div>
+        <label class="checkbox-row" style="margin-top:8px;">
+          <input id="chkAlsoForumBlock" type="checkbox" />
+          <span>同时在所属贴吧全吧封禁（需具备吧务权限）</span>
+        </label>
       </div>
       <div class="modal-footer">
         <button class="btn-ghost" data-close-modal="modalBlock">取消</button>
-        <button id="btnConfirmBlock" class="btn-danger">确认禁言</button>
+        <button id="btnConfirmBlock" class="btn-danger">确认封禁</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 撤回二次确认模态框 -->
+  <div id="modalConfirmWithdraw" class="modal-overlay hidden">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h3 id="withdrawModalTitle">确认撤回消息</h3>
+        <button class="icon-btn icon-btn-xs" data-close-modal="modalConfirmWithdraw">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="withdrawConfirmText" class="block-target-tip">确定要撤回该消息吗？撤回后无法恢复。</p>
+        <div id="withdrawPreviewBox" class="withdraw-preview-box hidden"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-ghost" data-close-modal="modalConfirmWithdraw">取消</button>
+        <button id="btnConfirmWithdraw" class="btn-danger">确认撤回</button>
       </div>
     </div>
   </div>
