@@ -35,6 +35,7 @@ def main() -> int:
             target_exe = ROOT / "dist" / f"{exe_name}.exe"
         print(f"提示：旧版正在运行中，本次将打包为 {target_exe.name}")
 
+    icon_path = ROOT / "assets" / "app.ico"
     cmd = [
         sys.executable,
         "-m",
@@ -44,6 +45,7 @@ def main() -> int:
         "--windowed",
         "--name",
         exe_name,
+        *(["--icon", str(icon_path)] if icon_path.exists() else []),
         "--add-data",
         f"{ROOT / 'web'};web",
         "--collect-all",
