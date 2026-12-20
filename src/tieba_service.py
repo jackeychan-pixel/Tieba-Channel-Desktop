@@ -11,17 +11,19 @@ from typing import Any, Awaitable, Callable
 
 import aiohttp
 import aiotieba as tb
+import yarl
+from aiotieba.api.get_chatroom_detail._classdef import ChatroomDetail
 from aiotieba.api.get_chatroom_msgs._api import parse_body as parse_chatroom_msgs_body
 from aiotieba.api.get_chatroom_msgs._classdef import ChatroomMsg
 from aiotieba.api.send_chatroom_msg._api import (
     construct_request_data as construct_chatroom_msg_data,
     send_request as send_chatroom_blcp_request,
 )
-from aiotieba.const import CHAT_VERSION
+from aiotieba.const import APP_BASE_HOST, CHAT_VERSION
 from aiotieba.core import CHAT_APPID, CHAT_SDK_VERSION
 from aiotieba.enums import ChatroomBlockDuration, ReqUInfo
 from aiotieba.helper import pack_json
-from aiotieba.helper.crypto import bduk2user_id, sign
+from aiotieba.helper.crypto import APP_SALT, bduk2user_id, sign
 
 from .config import get_app_data_dir
 
@@ -376,7 +378,8 @@ def _parse_msg_envelope(content: dict[str, Any]) -> dict[str, Any]:
                 if norm and not _is_default_tieba_logo(norm) and norm not in images:
                     images.append(norm)
 
-    # 7. 提取可能存在的官方表态/贴表情数据
+    # 7. 提取可能存在的官方表态/贴表情数据与 has_reaction 标记
+    has_reaction = bool(_safe_int(inner.get("has_reaction") or ext.get("has_reaction") or content.get("has_reaction")))
     reactions: list[dict[str, Any]] = []
     for src in (ext, inner, content):
         raw_reacts = src.get("reactions") or src.get("emoji_list") or src.get("emote_list")
@@ -401,6 +404,7 @@ def _parse_msg_envelope(content: dict[str, Any]) -> dict[str, Any]:
         "is_vip": is_vip,
         "share_card": share_card,
         "images": images,
+        "has_reaction": has_reaction,
         "reactions": reactions,
     }
 
@@ -890,6 +894,18 @@ class TiebaChannelService:
                 or item.get("member_num")
                 or item.get("online_num")
             )
+            hot_num = _safe_int(
+                info.get("hot_num")
+                or info.get("heat")
+                or info.get("hot")
+                or info.get("hot_score")
+                or info.get("active_num")
+                or item.get("hot_num")
+                or item.get("heat")
+                or item.get("hot")
+                or item.get("hot_score")
+                or member_num
+            )
             announce = (
                 info.get("room_notice")
                 or info.get("announce")
@@ -908,9 +924,11 @@ class TiebaChannelService:
                     "name": str(name),
                     "avatar": avatar,
                     "member_num": member_num,
+                    "hot_num": hot_num,
                     "announce": str(announce),
                 }
             )
+        rooms.sort(key=lambda r: (-r["hot_num"], -r["member_num"]))
         return rooms
 
     # ---------- 吧频详情、加入与消息 ----------
@@ -948,11 +966,177 @@ class TiebaChannelService:
             "join_err": join_err,
         }
 
+    async def _fetch_raw_chatroom_detail(self, room_id: int) -> dict[str, Any]:
+        """直接请求 /c/f/chat/getChatRoomDetail 获取完整原始 data JSON，避免丢弃热度、管理员与多条公告字段。"""
+        client = self._require_client()
+        http_core = client._http_core
+        params = [
+            ("_client_version", CHAT_VERSION),
+            ("chatroom_id", str(room_id)),
+        ]
+        params = sign(params, salt=APP_SALT)
+        req = http_core.pack_web_get_request(
+            yarl.URL.build(scheme="https", host=APP_BASE_HOST, path="/c/f/chat/getChatRoomDetail"),
+            params,
+        )
+        body = await http_core.net_core.send(req)
+        res_json = json.loads(body)
+        if code := _safe_int(res_json.get("error_code")):
+            raise RuntimeError(f"获取吧频详情失败（{code}）：{res_json.get('error_msg') or ''}")
+        data_map = res_json.get("data")
+        return data_map if isinstance(data_map, dict) else {}
+
+    def _extract_announcements(self, raw_data: dict[str, Any], primary_announce: str) -> list[dict[str, Any]]:
+        """从吧频原始详情中提取全部公告（置顶公告优先排在第一条）。"""
+        basic_info = raw_data.get("basic_info") if isinstance(raw_data.get("basic_info"), dict) else {}
+        extra_info = raw_data.get("extra_info") if isinstance(raw_data.get("extra_info"), dict) else {}
+
+        items: list[dict[str, Any]] = []
+        seen_texts: set[str] = set()
+
+        def _add(text: str, is_top: bool = False, op_time: int = 0, author: str = "") -> None:
+            clean = str(text or "").strip()
+            if not clean or clean in seen_texts:
+                return
+            seen_texts.add(clean)
+            items.append(
+                {
+                    "content": clean,
+                    "is_top": bool(is_top),
+                    "op_time": _safe_int(op_time),
+                    "author": str(author or "").strip(),
+                }
+            )
+
+        # 1. 尝试从各层提取多条公告数组
+        for container in (extra_info, basic_info, raw_data):
+            if not isinstance(container, dict):
+                continue
+            for list_key in ("announce_list", "notice_list", "announcements", "announce_history", "notices", "top_announce_list"):
+                arr = container.get(list_key)
+                if isinstance(arr, list):
+                    for idx, entry in enumerate(arr):
+                        if isinstance(entry, str):
+                            _add(entry, is_top=(idx == 0 and "top" in list_key))
+                        elif isinstance(entry, dict):
+                            txt = entry.get("content") or entry.get("announce") or entry.get("notice") or entry.get("text") or ""
+                            is_top = bool(_safe_int(entry.get("is_top") or entry.get("top") or entry.get("is_sticky")))
+                            op_t = _safe_int(entry.get("op_time") or entry.get("update_time") or entry.get("create_time"))
+                            author = entry.get("author") or entry.get("op_user_name") or entry.get("user_name") or ""
+                            _add(str(txt), is_top=is_top, op_time=op_t, author=str(author))
+
+        # 2. 补充 top_announce / extra_info.announce（视为置顶公告）
+        op_time_default = _safe_int(extra_info.get("announce_op_time"))
+        for top_key in ("top_announce", "sticky_announce"):
+            val = extra_info.get(top_key) or raw_data.get(top_key)
+            if isinstance(val, str) and val.strip():
+                _add(val, is_top=True, op_time=op_time_default)
+            elif isinstance(val, dict):
+                _add(str(val.get("content") or val.get("announce") or ""), is_top=True, op_time=_safe_int(val.get("op_time"), op_time_default))
+
+        if primary_announce and primary_announce.strip():
+            if primary_announce.strip() in seen_texts:
+                for it in items:
+                    if it["content"] == primary_announce.strip():
+                        it["is_top"] = True
+            else:
+                items.insert(
+                    0,
+                    {
+                        "content": primary_announce.strip(),
+                        "is_top": True,
+                        "op_time": op_time_default,
+                        "author": "",
+                    },
+                )
+                seen_texts.add(primary_announce.strip())
+
+        # 确保置顶的排在最前面
+        items.sort(key=lambda x: (0 if x["is_top"] else 1, -x["op_time"]))
+        if items and not any(x["is_top"] for x in items):
+            items[0]["is_top"] = True
+        return items
+
+    async def _extract_admins(self, raw_data: dict[str, Any], fid: int) -> list[dict[str, Any]]:
+        """提取吧频管理员（优先取频道自带管理员/房主，再补充所属贴吧的大吧主与小吧主）。"""
+        admins: list[dict[str, Any]] = []
+        seen_keys: set[str] = set()
+
+        def _add_admin(user_id: int, nick_name: str, portrait: str, role: str, level: int = 0) -> None:
+            clean_p = str(portrait or "").split("?")[0].strip()
+            key = f"uid:{user_id}" if user_id else (f"p:{clean_p}" if clean_p else f"n:{nick_name}")
+            if not nick_name and not user_id:
+                return
+            if key in seen_keys:
+                return
+            seen_keys.add(key)
+            admins.append(
+                {
+                    "user_id": user_id,
+                    "nick_name": nick_name or f"吧友 {user_id}",
+                    "portrait": clean_p,
+                    "avatar_url": portrait_to_url(clean_p),
+                    "role": role,
+                    "level": level,
+                }
+            )
+
+        # 1. 从原始详情中提取频道自带的房主/管理员
+        basic_info = raw_data.get("basic_info") if isinstance(raw_data.get("basic_info"), dict) else {}
+        extra_info = raw_data.get("extra_info") if isinstance(raw_data.get("extra_info"), dict) else {}
+        for container in (raw_data, basic_info, extra_info):
+            if not isinstance(container, dict):
+                continue
+            for key, role_label in (
+                ("owner", "频道主"),
+                ("owner_info", "频道主"),
+                ("admins", "频道管理员"),
+                ("admin_list", "频道管理员"),
+                ("managers", "频道管理员"),
+                ("manager_list", "频道管理员"),
+                ("moderators", "频道管理员"),
+            ):
+                val = container.get(key)
+                entries = val if isinstance(val, list) else ([val] if isinstance(val, dict) else [])
+                for u in entries:
+                    if not isinstance(u, dict):
+                        continue
+                    uid = _safe_int(u.get("user_id") or u.get("id"))
+                    if not uid and u.get("uk"):
+                        try:
+                            uid = int(bduk2user_id(str(u["uk"])))
+                        except Exception:
+                            uid = 0
+                    nick = str(u.get("name_show") or u.get("nick_name") or u.get("username") or u.get("name") or "").strip()
+                    p = str(u.get("portrait") or u.get("avatar") or "").strip()
+                    lvl = _safe_int(u.get("level") or u.get("forum_level"))
+                    _add_admin(uid, nick, p, role_label, lvl)
+
+        # 2. 补充贴吧吧务（大吧主、小吧主天然具备本吧吧频管理权）
+        client = self._client
+        if client is not None and fid:
+            try:
+                bawu = await client.get_bawu_info(fid)
+                if not _get_err(bawu):
+                    for u in bawu.admin:
+                        _add_admin(u.user_id, u.show_name, u.portrait, "大吧主", u.level)
+                    for u in bawu.manager[:20]:
+                        _add_admin(u.user_id, u.show_name, u.portrait, "小吧主", u.level)
+            except Exception as exc:
+                logger.debug("Fetch bawu info for fid %s failed: %s", fid, exc)
+
+        return admins
+
     async def get_room_detail(self, room_id: int) -> dict[str, Any]:
         client = self._require_client()
-        detail = await client.get_chatroom_detail(room_id)
-        if _get_err(detail):
-            raise RuntimeError(f"获取吧频详情失败：{_get_err(detail)}")
+        raw_data: dict[str, Any] = {}
+        try:
+            raw_data = await self._fetch_raw_chatroom_detail(room_id)
+            detail = ChatroomDetail.from_json(raw_data)
+        except Exception:
+            detail = await client.get_chatroom_detail(room_id)
+            if _get_err(detail):
+                raise RuntimeError(f"获取吧频详情失败：{_get_err(detail)}")
 
         robots = []
         for bot in detail.robots:
@@ -979,6 +1163,19 @@ class TiebaChannelService:
                 }
             )
 
+        basic_info = raw_data.get("basic_info") if isinstance(raw_data.get("basic_info"), dict) else {}
+        extra_info = raw_data.get("extra_info") if isinstance(raw_data.get("extra_info"), dict) else {}
+        hot_num = _safe_int(
+            basic_info.get("hot_num")
+            or basic_info.get("heat")
+            or basic_info.get("hot")
+            or extra_info.get("hot_num")
+            or extra_info.get("heat")
+            or detail.member_num
+        )
+        announcements = self._extract_announcements(raw_data, detail.announce)
+        admins = await self._extract_admins(raw_data, detail.fid)
+
         return {
             "room_id": detail.room_id or room_id,
             "fid": detail.fid,
@@ -986,8 +1183,12 @@ class TiebaChannelService:
             "name": detail.name or f"吧频 #{room_id}",
             "avatar": normalize_image_url(detail.avatar),
             "announce": detail.announce,
+            "announcements": announcements,
             "member_num": detail.member_num,
+            "hot_num": hot_num,
             "chat_threshold": detail.chat_threshold,
+            "is_talk_banned": bool(_safe_int(extra_info.get("is_talk_banned"))),
+            "admins": admins,
             "robots": robots,
         }
 
@@ -1108,6 +1309,7 @@ class TiebaChannelService:
             "text": text,
             "images": images,
             "share_card": share_card,
+            "has_reaction": env["has_reaction"],
             "reactions": env["reactions"],
             "create_time": msg.create_time or int(time.time()),
             "is_self": is_self,
@@ -1263,7 +1465,7 @@ class TiebaChannelService:
         return await self._sync_room_messages(room_id, push_new=False)
 
     def get_raw_message_debug(self, room_id: int, msg_id: int) -> dict[str, Any]:
-        """返回单条消息的原始结构（不含账号凭证），便于排查转发帖子等特殊消息格式。"""
+        """返回单条消息的原始结构（不含账号凭证），便于排查转发帖子与贴表情等特殊消息格式。"""
         raw_msg = self._raw_msg_cache.get(room_id, {}).get(msg_id)
         if raw_msg is None:
             raise RuntimeError("该消息不在本次会话缓存中，请先刷新或向上加载后再查看")
@@ -1271,12 +1473,19 @@ class TiebaChannelService:
         inner = _try_json_loads(content.get("text"))
         ext = _try_json_loads(inner.get("ext"))
         body = _try_json_loads(inner.get("content_body"))
+        content_extra: dict[str, Any] = {}
+        for k, v in content.items():
+            if k == "text":
+                continue
+            parsed = _try_json_loads(v)
+            content_extra[k] = parsed if parsed else v
         return {
             "msg_id": raw_msg.msg_id,
             "msg_type": raw_msg.msg_type,
             "user_id": raw_msg.user_id,
             "text": raw_msg.text,
             "content_keys": list(content.keys()),
+            "content_extra": content_extra,
             "inner": {k: v for k, v in inner.items() if k not in ("ext", "content_body")},
             "body": body if body else inner.get("content_body"),
             "ext": {k: v for k, v in ext.items() if k != "main_data"},

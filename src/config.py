@@ -50,6 +50,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "theme": "dark",
     "pinned_forums": [],
     "recent_rooms": [],
+    "favorite_stickers": [],
     "poll_interval": 3.5,
     "auto_poll": True,
 }
@@ -114,3 +115,40 @@ class ConfigStore:
         self._data["recent_rooms"] = recent[:15]
         self.save()
         return self._data["recent_rooms"]
+
+    def get_favorite_stickers(self) -> list[dict[str, Any]]:
+        return list(self._data.get("favorite_stickers", []))
+
+    def add_favorite_sticker(self, url: str, name: str = "") -> list[dict[str, Any]]:
+        import hashlib
+        import time
+
+        clean_url = url.strip()
+        if not clean_url:
+            return self.get_favorite_stickers()
+        sid = hashlib.md5(clean_url.encode("utf-8")).hexdigest()[:12]
+        stickers: list[dict[str, Any]] = [
+            item for item in self._data.get("favorite_stickers", [])
+            if item.get("id") != sid and item.get("url") != clean_url
+        ]
+        stickers.insert(
+            0,
+            {
+                "id": sid,
+                "url": clean_url,
+                "name": name.strip() or "收藏表情",
+                "created_at": int(time.time()),
+            },
+        )
+        self._data["favorite_stickers"] = stickers[:200]
+        self.save()
+        return self._data["favorite_stickers"]
+
+    def remove_favorite_sticker(self, sticker_id: str) -> list[dict[str, Any]]:
+        stickers: list[dict[str, Any]] = [
+            item for item in self._data.get("favorite_stickers", [])
+            if item.get("id") != sticker_id
+        ]
+        self._data["favorite_stickers"] = stickers
+        self.save()
+        return stickers

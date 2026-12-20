@@ -51,21 +51,6 @@
     { id: "poop", code: "#(便便)", label: "大便", aliases: ["大便", "便便"], localUrl: "/static/poop.svg" },
   ];
 
-  // 给发言贴表情同样使用手机端同款贴吧表情
-  const REACTION_CHOICES = [
-    { key: "#(滑稽)", num: 25, label: "滑稽" },
-    { key: "#(真棒)", num: 13, label: "真棒" },
-    { key: "#(大拇指)", num: 48, label: "大拇指" },
-    { key: "#(哈哈)", num: 2, label: "哈哈" },
-    { key: "#(爱心)", num: 34, label: "爱心" },
-    { key: "#(阴险)", num: 16, label: "阴险" },
-    { key: "#(乖)", num: 28, label: "乖" },
-    { key: "#(喷)", num: 33, label: "喷" },
-    { key: "#(泪)", num: 9, label: "泪" },
-    { key: "#(OK)", num: 50, label: "OK" },
-    { key: "#(便便)", id: "poop", label: "大便", localUrl: "/static/poop.svg" },
-  ];
-
   const EMOJI_CODE_MAP = {};
   const EMOJI_LABEL_MAP = {};
   for (const e of TIEBA_EMOJIS) {
@@ -108,6 +93,7 @@
     theme: "dark",
     pinnedForums: [],
     recentRooms: [],
+    favoriteStickers: [],
     followForums: [],
     currentForum: null, // { fid, fname }
     rooms: [],
@@ -121,30 +107,15 @@
     pendingImageFile: null, // File object
     pendingImageObjectUrl: "",
     pendingBlockUser: null, // { user_id, nick_name }
-    activeReactionTarget: null, // { msgId, userId, nickName }
+    contextImgUrl: "",
+    lightboxRawUrl: "",
     filterOpen: false,
     filterMemberKey: "", // "uid:123" or "name:xxx"
     filterMemberText: "",
     filterKeyword: "",
-    localReactions: {}, // roomId -> { msgId -> [{ emoji, count, me }] }
     ws: null,
     wsReconnectTimer: null,
   };
-
-  function loadLocalReactions() {
-    try {
-      const raw = localStorage.getItem("tieba_channel_reactions");
-      if (raw) state.localReactions = JSON.parse(raw) || {};
-    } catch {
-      state.localReactions = {};
-    }
-  }
-
-  function saveLocalReactions() {
-    try {
-      localStorage.setItem("tieba_channel_reactions", JSON.stringify(state.localReactions));
-    } catch {}
-  }
 
   function formatRichText(text) {
     const safe = escapeHtml(text);
@@ -157,98 +128,22 @@
     });
   }
 
-  function getMergedReactions(roomId, msgId, serverReactions = []) {
-    const map = new Map();
-    for (const r of serverReactions || []) {
-      map.set(r.emoji, { emoji: r.emoji, count: r.count || 1, me: Boolean(r.me) });
-    }
-    const localList = (state.localReactions[String(roomId)] || {})[String(msgId)] || [];
-    for (const r of localList) {
-      const existing = map.get(r.emoji);
-      if (existing) {
-        if (!existing.me && r.me) {
-          existing.count += 1;
-          existing.me = true;
-        }
-      } else {
-        map.set(r.emoji, { emoji: r.emoji, count: r.count || 1, me: Boolean(r.me) });
-      }
-    }
-    return Array.from(map.values());
-  }
-
-  function renderReactionsHtml(roomId, msgId, serverReactions = []) {
-    const list = getMergedReactions(roomId, msgId, serverReactions);
-    if (!list.length) return "";
-    return list
-      .map(
-        (r) =>
-          `<button class="reaction-pill ${r.me ? "active" : ""}" data-toggle-reaction="${escapeHtml(
-            r.emoji
-          )}" data-msg-id="${msgId}" title="${escapeHtml(r.emoji)}">${renderReactionVisual(r.emoji)} <span>${
-            r.count
-          }</span></button>`
-      )
-      .join("");
-  }
-
-  function updateMessageReactionsDOM(msgId) {
-    if (!state.currentRoom) return;
-    const row = $("chatMessages").querySelector(`.msg-row[data-msg-id="${msgId}"]`);
-    if (!row) return;
-    const msgObj = state.messages.find((m) => String(m.msg_id) === String(msgId));
-    let box = row.querySelector(".msg-reactions");
-    const html = renderReactionsHtml(state.currentRoom.room_id, msgId, msgObj?.reactions || []);
-    if (!html) {
-      if (box) box.remove();
-      return;
-    }
-    if (!box) {
-      box = document.createElement("div");
-      box.className = "msg-reactions";
-      row.querySelector(".msg-body")?.appendChild(box);
-    }
-    box.innerHTML = html;
-  }
-
-  async function toggleReaction(msgId, emojiKey, sendToRoom = false, targetUserId = 0, targetNick = "") {
-    if (!state.currentRoom) return;
-    const rid = String(state.currentRoom.room_id);
-    const mid = String(msgId);
-    if (!state.localReactions[rid]) state.localReactions[rid] = {};
-    const list = state.localReactions[rid][mid] || [];
-    const idx = list.findIndex((x) => x.emoji === emojiKey);
-    let added = false;
-    if (idx >= 0) {
-      list.splice(idx, 1);
-    } else {
-      list.push({ emoji: emojiKey, count: 1, me: true });
-      added = true;
-    }
+  function renderReactionsHtml(m) {
+    const list = m.reactions || [];
     if (list.length) {
-      state.localReactions[rid][mid] = list;
-    } else {
-      delete state.localReactions[rid][mid];
+      return list
+        .map(
+          (r) =>
+            `<span class="reaction-pill" title="${escapeHtml(r.emoji)}">${renderReactionVisual(r.emoji)} <span>${
+              r.count || 1
+            }</span></span>`
+        )
+        .join("");
     }
-    saveLocalReactions();
-    updateMessageReactionsDOM(msgId);
-
-    if (added && sendToRoom) {
-      try {
-        await api(`/api/rooms/${state.currentRoom.room_id}/send`, {
-          method: "POST",
-          body: JSON.stringify({
-            fid: state.currentRoom.fid,
-            text: targetNick ? `@${targetNick} ${emojiKey}` : emojiKey,
-            at_user_ids: targetUserId ? [targetUserId] : [],
-            robot: -1,
-          }),
-        });
-        showToast("已贴表情并发送到吧频", "success");
-      } catch (err) {
-        showToast(`已本地贴表情，但发送到吧频失败：${err.message}`, "error");
-      }
+    if (m.has_reaction) {
+      return `<span class="reaction-hint-badge" title="百度贴吧服务端标记该发言已被贴表情（具体表情仅在官方App内拉取）">✨ 有人贴了表情</span>`;
     }
+    return "";
   }
 
   const $ = (id) => document.getElementById(id);
@@ -385,11 +280,13 @@
       applyTheme(cfg.theme || "dark");
       state.pinnedForums = cfg.pinned_forums || [];
       state.recentRooms = cfg.recent_rooms || [];
+      state.favoriteStickers = cfg.favorite_stickers || [];
       $("chkAutoPoll").checked = cfg.auto_poll !== false;
       $("inputPollInterval").value = cfg.poll_interval ?? 3.5;
 
       renderPinnedForums();
       renderRecentRooms();
+      renderFavoriteStickers();
       handleStatusUpdate(data);
     } catch (err) {
       showToast(err.message, "error");
@@ -501,6 +398,16 @@
       .join("");
   }
 
+  function formatHot(num) {
+    const n = Number(num || 0);
+    if (n >= 10000) return `${(n / 10000).toFixed(1)}万`;
+    return String(n);
+  }
+
+  function setRoomsSidebarOpen(open) {
+    $("sidebarRooms").classList.toggle("collapsed", !open);
+  }
+
   async function selectForum(fid, fname) {
     if (!state.loggedIn) {
       openModal("modalLogin");
@@ -509,6 +416,7 @@
     state.currentForum = { fid, fname };
     renderFollowForums();
     renderPinnedForums();
+    setRoomsSidebarOpen(true);
 
     $("currentForumName").textContent = `${fname}吧`;
     $("currentForumSub").textContent = `fid: ${fid} · 加载吧频中...`;
@@ -552,12 +460,16 @@
         const avatarHtml = r.avatar
           ? `<img class="avatar" src="${proxyImg(r.avatar)}" alt="" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" /><div class="avatar avatar-placeholder" style="display:none;">${initial}</div>`
           : `<div class="avatar avatar-placeholder">${initial}</div>`;
+        const hotHtml = r.hot_num ? `<span class="room-hot-pill" title="吧频热度">🔥 ${formatHot(r.hot_num)}</span>` : "";
         const sub = r.announce ? r.announce : `${r.member_num || 0} 人参与`;
         return `
           <div class="room-item ${active}" data-room-id="${r.room_id}" data-fid="${r.fid}">
             ${avatarHtml}
             <div class="room-info">
-              <div class="room-name">${escapeHtml(r.name)}</div>
+              <div class="room-name-row">
+                <div class="room-name">${escapeHtml(r.name)}</div>
+                ${hotHtml}
+              </div>
               <div class="room-sub">${escapeHtml(sub)}</div>
             </div>
           </div>
@@ -617,20 +529,24 @@
       }
       $("chatForumBadge").textContent = detail.fname ? `${detail.fname}吧` : "";
       $("chatForumBadge").style.display = detail.fname ? "inline-block" : "none";
-      $("chatRoomMeta").textContent = `成员 ${detail.member_num || 0} · 发言门槛 Lv.${detail.chat_threshold || 0}${
-        detail.announce ? ` · ${detail.announce.replace(/\s+/g, " ").slice(0, 60)}` : ""
-      }`;
+      const hotText = detail.hot_num ? `🔥 热度 ${formatHot(detail.hot_num)} · ` : "";
+      const banText = detail.is_talk_banned ? " · 全体禁言中" : "";
+      $("chatRoomMeta").textContent = `${hotText}成员 ${detail.member_num || 0} · 发言门槛 Lv.${detail.chat_threshold || 0}${banText}`;
       $("syncBadge").style.display = "flex";
       $("btnToggleFilter").style.display = "inline-flex";
       $("btnRefreshMsgs").style.display = "inline-flex";
       $("btnToggleDrawer").style.display = "inline-flex";
       $("chatComposer").style.display = "block";
 
+      // 渲染置顶公告横幅与多条公告列表
+      renderAnnouncements(detail.announcements || [], detail.announce || "");
+
       // 更新右侧抽屉
-      $("drawerAnnounce").textContent = detail.announce || "暂无公告";
+      $("drawerHotNum").textContent = detail.hot_num ? `🔥 ${formatHot(detail.hot_num)}` : "-";
       $("drawerRoomId").textContent = String(detail.room_id);
       $("drawerMemberNum").textContent = String(detail.member_num || 0);
       $("drawerThreshold").textContent = `Lv.${detail.chat_threshold || 0}`;
+      renderAdmins(detail.admins || []);
       renderRobots(detail.robots || []);
       $("drawerBlocksList").innerHTML = '<div class="empty-hint">点击刷新加载禁言用户</div>';
 
@@ -651,6 +567,82 @@
       $("chatMessages").innerHTML = `<div class="empty-hint" style="margin:auto;">进入吧频失败：${escapeHtml(err.message)}</div>`;
       showToast(err.message, "error");
     }
+  }
+
+  function renderAnnouncements(list, fallbackText) {
+    const items = Array.isArray(list) && list.length
+      ? list
+      : fallbackText && fallbackText.trim()
+      ? [{ content: fallbackText.trim(), is_top: true, op_time: 0, author: "" }]
+      : [];
+
+    const bar = $("pinnedAnnounceBar");
+    const txtEl = $("pinnedAnnounceText");
+    const cntEl = $("pinnedAnnounceCount");
+
+    if (!items.length) {
+      bar.classList.add("hidden");
+      $("drawerAnnounceCount").textContent = "";
+      $("drawerAnnounceList").innerHTML = '<div class="empty-hint">暂无公告</div>';
+      return;
+    }
+
+    const topItem = items.find((x) => x.is_top) || items[0];
+    txtEl.textContent = topItem.content;
+    txtEl.classList.remove("expanded");
+    bar.classList.remove("hidden");
+    if (items.length > 1) {
+      cntEl.textContent = `共 ${items.length} 条`;
+      cntEl.classList.remove("hidden");
+    } else {
+      cntEl.classList.add("hidden");
+    }
+
+    $("drawerAnnounceCount").textContent = `共 ${items.length} 条`;
+    $("drawerAnnounceList").innerHTML = items
+      .map((a) => {
+        const topBadge = a.is_top ? '<span class="announce-top-badge">📌 置顶</span>' : "<span>历史公告</span>";
+        const timeStr = a.op_time ? formatTime(a.op_time) : "";
+        return `
+          <div class="announce-item ${a.is_top ? "is-top" : ""}">
+            <div class="announce-item-head">
+              ${topBadge}
+              <span>${escapeHtml(a.author ? `${a.author} · ${timeStr}` : timeStr)}</span>
+            </div>
+            <div class="announce-item-body">${escapeHtml(a.content)}</div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  function renderAdmins(admins) {
+    const card = $("drawerAdminsCard");
+    if (!admins || !admins.length) {
+      card.style.display = "none";
+      return;
+    }
+    card.style.display = "block";
+    $("drawerAdminsCount").textContent = `${admins.length} 人`;
+    $("drawerAdminsList").innerHTML = admins
+      .map((a) => {
+        const nick = a.nick_name || `吧友 ${a.user_id}`;
+        const initial = escapeHtml(nick.slice(0, 1));
+        const avatarHtml = a.avatar_url
+          ? `<img class="avatar avatar-sm" src="${proxyImg(a.avatar_url)}" alt="" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" /><div class="avatar avatar-sm avatar-placeholder" style="display:none;">${initial}</div>`
+          : `<div class="avatar avatar-sm avatar-placeholder">${initial}</div>`;
+        const isOwner = a.role === "频道主" || a.role === "大吧主";
+        return `
+          <div class="admin-item" data-admin-uid="${a.user_id || 0}" data-admin-name="${escapeHtml(nick)}" title="点击筛选该管理员的历史发言">
+            ${avatarHtml}
+            <div class="admin-info">
+              <div class="admin-name">${escapeHtml(nick)}</div>
+            </div>
+            <span class="admin-role-badge ${isOwner ? "owner" : ""}">${escapeHtml(a.role || "管理员")}</span>
+          </div>
+        `;
+      })
+      .join("");
   }
 
   function renderRobots(robots) {
@@ -710,19 +702,19 @@
     const imagesHtml =
       m.images && m.images.length
         ? `<div class="msg-images">${m.images
-            .map((u) => `<img src="${proxyImg(u)}" data-lightbox-src="${proxyImg(u)}" alt="图片" loading="lazy" />`)
+            .map(
+              (u) =>
+                `<img src="${proxyImg(u)}" data-raw-img="${escapeHtml(u)}" data-lightbox-src="${proxyImg(
+                  u
+                )}" alt="图片" loading="lazy" title="左键放大预览，右键收藏或下载" />`
+            )
             .join("")}</div>`
         : "";
 
-    const reactionsInner = state.currentRoom
-      ? renderReactionsHtml(state.currentRoom.room_id, m.msg_id, m.reactions || [])
-      : "";
+    const reactionsInner = renderReactionsHtml(m);
     const reactionsHtml = reactionsInner ? `<div class="msg-reactions">${reactionsInner}</div>` : "";
 
     const actions = [];
-    actions.push(
-      `<button class="msg-action-btn" data-action="react" data-msg-id="${m.msg_id}" data-uid="${m.user_id}" data-name="${escapeHtml(nick)}" title="给发言贴表情">😊 贴表情</button>`
-    );
     if (m.user_id) {
       actions.push(
         `<button class="msg-action-btn" data-action="at" data-uid="${m.user_id}" data-name="${escapeHtml(nick)}">@TA</button>`
@@ -1054,6 +1046,72 @@
     }
   }
 
+  /* ---------- 表情收藏夹与图片下载 ---------- */
+  function renderFavoriteStickers() {
+    const list = state.favoriteStickers || [];
+    $("favStickerCount").textContent = String(list.length);
+    const grid = $("favStickerGrid");
+    if (!list.length) {
+      grid.innerHTML = '<div class="empty-hint" style="grid-column:1/-1;">还没有收藏的表情包，在聊天图片上右键即可收藏</div>';
+      return;
+    }
+    grid.innerHTML = list
+      .map(
+        (s) => `
+          <div class="fav-sticker-item" data-send-sticker-url="${escapeHtml(s.url)}" title="点击立即发送到当前吧频">
+            <img src="${proxyImg(s.url)}" alt="${escapeHtml(s.name || "收藏表情")}" loading="lazy" />
+            <button class="fav-sticker-del" data-del-sticker-id="${escapeHtml(s.id)}" title="取消收藏">✕</button>
+          </div>
+        `
+      )
+      .join("");
+  }
+
+  async function collectSticker(rawUrl) {
+    if (!rawUrl) return;
+    try {
+      const updated = await api("/api/stickers", {
+        method: "POST",
+        body: JSON.stringify({ url: rawUrl }),
+      });
+      state.favoriteStickers = updated || [];
+      renderFavoriteStickers();
+      showToast("已收藏到表情包！可在「表情 / 收藏」中快捷发送", "success");
+    } catch (err) {
+      showToast(`收藏失败：${err.message}`, "error");
+    }
+  }
+
+  function downloadImage(rawUrl) {
+    if (!rawUrl) return;
+    const dlUrl = `/api/proxy/image?url=${encodeURIComponent(rawUrl)}&download=1`;
+    const a = document.createElement("a");
+    a.href = dlUrl;
+    a.download = "tieba_image";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    showToast("正在下载原图...");
+  }
+
+  async function sendFavoriteSticker(rawUrl) {
+    if (!state.currentRoom || !rawUrl) return;
+    $("emojiPickerPopover").classList.add("hidden");
+    showToast("正在发送收藏表情...");
+    try {
+      await api(`/api/rooms/${state.currentRoom.room_id}/send_image_url`, {
+        method: "POST",
+        body: JSON.stringify({
+          fid: state.currentRoom.fid,
+          url: rawUrl,
+        }),
+      });
+      showToast("表情发送成功", "success");
+    } catch (err) {
+      showToast(`发送失败：${err.message}`, "error");
+    }
+  }
+
   /* ---------- 图片选择与发送消息 ---------- */
   function setPendingImage(file) {
     if (!file || !file.type.startsWith("image/")) {
@@ -1374,6 +1432,38 @@
     $("btnRefreshRooms").addEventListener("click", () => {
       if (state.currentForum) selectForum(state.currentForum.fid, state.currentForum.fname);
     });
+    $("btnCollapseRooms").addEventListener("click", () => {
+      setRoomsSidebarOpen(false);
+    });
+
+    // 置顶公告横幅交互
+    $("pinnedAnnounceText").addEventListener("click", () => {
+      $("pinnedAnnounceText").classList.toggle("expanded");
+    });
+    $("btnOpenAllAnnounces").addEventListener("click", () => {
+      $("infoDrawer").classList.remove("collapsed");
+    });
+    $("btnHidePinnedAnnounce").addEventListener("click", () => {
+      $("pinnedAnnounceBar").classList.add("hidden");
+    });
+
+    // 点击管理员列表项筛选该管理员发言
+    $("drawerAdminsList").addEventListener("click", (e) => {
+      const item = e.target.closest(".admin-item");
+      if (!item || !state.currentRoom) return;
+      const uid = Number(item.dataset.adminUid || 0);
+      const name = item.dataset.adminName || "";
+      state.filterOpen = true;
+      state.filterMemberKey = uid ? `uid:${uid}` : name ? `name:${name}` : "";
+      state.filterMemberText = "";
+      $("inputFilterMemberText").value = "";
+      $("msgFilterBar").classList.remove("hidden");
+      $("btnToggleFilter").classList.add("active-toggle");
+      refreshFilterMemberOptions();
+      $("selectFilterMember").value = state.filterMemberKey;
+      renderAllMessages(true);
+      showToast(`正在筛选管理员「${name || uid}」的历史发言`);
+    });
 
     // 点击进入吧频
     $("listRooms").addEventListener("click", (e) => {
@@ -1466,6 +1556,7 @@
 
       const img = e.target.closest("[data-lightbox-src]");
       if (img) {
+        state.lightboxRawUrl = img.dataset.rawImg || "";
         $("lightboxImg").src = img.dataset.lightboxSrc;
         $("imageLightbox").classList.remove("hidden");
         return;
@@ -1477,29 +1568,10 @@
         return;
       }
 
-      const toggleReactBtn = e.target.closest("[data-toggle-reaction]");
-      if (toggleReactBtn) {
-        toggleReaction(toggleReactBtn.dataset.msgId, toggleReactBtn.dataset.toggleReaction, false);
-        return;
-      }
-
       const btn = e.target.closest("[data-action]");
       if (!btn || !state.currentRoom) return;
       const action = btn.dataset.action;
-      if (action === "react") {
-        state.activeReactionTarget = {
-          msgId: btn.dataset.msgId,
-          userId: Number(btn.dataset.uid || 0),
-          nickName: btn.dataset.name || "",
-        };
-        const pop = $("reactionPopover");
-        const rect = btn.getBoundingClientRect();
-        pop.classList.remove("hidden");
-        const top = Math.max(12, rect.top - pop.offsetHeight - 8);
-        const left = Math.min(window.innerWidth - pop.offsetWidth - 12, Math.max(12, rect.left - 80));
-        pop.style.top = `${top}px`;
-        pop.style.left = `${left}px`;
-      } else if (action === "at") {
+      if (action === "at") {
         addAtTarget(Number(btn.dataset.uid), btn.dataset.name);
       } else if (action === "filter-user") {
         const uid = Number(btn.dataset.uid || 0);
@@ -1641,13 +1713,6 @@
         </button>`
     ).join("");
 
-    $("reactionEmojiRow").innerHTML = REACTION_CHOICES.map(
-      (c) =>
-        `<button class="reaction-pick-btn" data-pick-reaction="${escapeHtml(c.key)}" title="${escapeHtml(c.key)}">
-          <img class="reaction-pick-img" src="${tiebaFaceUrl(c)}" ${tiebaFaceFallbackAttr(c)} alt="${escapeHtml(c.label)}" />
-        </button>`
-    ).join("");
-
     // 选图 / 粘贴截图 / 拖拽图片发送
     $("btnPickImage").addEventListener("click", () => {
       if (!state.currentRoom) return;
@@ -1712,33 +1777,87 @@
       $("emojiPickerPopover").classList.add("hidden");
     });
 
-    $("reactionEmojiRow").addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-pick-reaction]");
-      if (!btn || !state.activeReactionTarget) return;
-      const t = state.activeReactionTarget;
-      const sync = $("chkSyncReaction").checked;
-      $("reactionPopover").classList.add("hidden");
-      toggleReaction(t.msgId, btn.dataset.pickReaction, sync, t.userId, t.nickName);
+    // 聊天图片右键菜单（收藏 / 下载 / 放大）
+    $("chatMessages").addEventListener("contextmenu", (e) => {
+      const img = e.target.closest("[data-raw-img]");
+      if (!img) return;
+      e.preventDefault();
+      state.contextImgUrl = img.dataset.rawImg || "";
+      const menu = $("imgContextMenu");
+      menu.classList.remove("hidden");
+      const left = Math.min(window.innerWidth - menu.offsetWidth - 10, e.clientX);
+      const top = Math.min(window.innerHeight - menu.offsetHeight - 10, e.clientY);
+      menu.style.left = `${Math.max(8, left)}px`;
+      menu.style.top = `${Math.max(8, top)}px`;
     });
 
-    // 点击空白处关闭表情浮层
+    $("ctxCollectImg").addEventListener("click", () => {
+      $("imgContextMenu").classList.add("hidden");
+      collectSticker(state.contextImgUrl);
+    });
+    $("ctxDownloadImg").addEventListener("click", () => {
+      $("imgContextMenu").classList.add("hidden");
+      downloadImage(state.contextImgUrl);
+    });
+
+    // 表情面板双标签切换（贴吧表情 / 表情收藏）
+    const switchEmojiTab = (tab) => {
+      const isFav = tab === "favorites";
+      $("tabTiebaEmojis").classList.toggle("active", !isFav);
+      $("tabFavoriteStickers").classList.toggle("active", isFav);
+      $("panelTiebaEmojis").classList.toggle("hidden", isFav);
+      $("panelFavoriteStickers").classList.toggle("hidden", !isFav);
+    };
+    $("tabTiebaEmojis").addEventListener("click", () => switchEmojiTab("tieba"));
+    $("tabFavoriteStickers").addEventListener("click", () => switchEmojiTab("favorites"));
+
+    $("favStickerGrid").addEventListener("click", async (e) => {
+      const delBtn = e.target.closest("[data-del-sticker-id]");
+      if (delBtn) {
+        e.stopPropagation();
+        try {
+          const updated = await api(`/api/stickers/${encodeURIComponent(delBtn.dataset.delStickerId)}`, {
+            method: "DELETE",
+          });
+          state.favoriteStickers = updated || [];
+          renderFavoriteStickers();
+          showToast("已取消收藏");
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+        return;
+      }
+      const item = e.target.closest("[data-send-sticker-url]");
+      if (item) {
+        sendFavoriteSticker(item.dataset.sendStickerUrl);
+      }
+    });
+
+    // 点击空白处关闭表情浮层与右键菜单
     document.addEventListener("click", (e) => {
       if (!e.target.closest("#emojiPickerPopover") && !e.target.closest("#btnEmojiPicker")) {
         $("emojiPickerPopover").classList.add("hidden");
       }
-      if (!e.target.closest("#reactionPopover") && !e.target.closest('[data-action="react"]')) {
-        $("reactionPopover").classList.add("hidden");
+      if (!e.target.closest("#imgContextMenu")) {
+        $("imgContextMenu").classList.add("hidden");
       }
     });
 
-    // 灯箱关闭
-    $("imageLightbox").addEventListener("click", () => {
-      $("imageLightbox").classList.add("hidden");
+    // 灯箱关闭与快捷收藏/下载
+    $("imageLightbox").addEventListener("click", (e) => {
+      if (e.target === $("imageLightbox") || e.target === $("lightboxImg")) {
+        $("imageLightbox").classList.add("hidden");
+      }
+    });
+    $("btnLightboxCollect").addEventListener("click", () => {
+      collectSticker(state.lightboxRawUrl);
+    });
+    $("btnLightboxDownload").addEventListener("click", () => {
+      downloadImage(state.lightboxRawUrl);
     });
   }
 
   /* ---------- 启动 ---------- */
-  loadLocalReactions();
   bindEvents();
   connectWS();
   loadInitialStatus();

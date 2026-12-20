@@ -298,7 +298,7 @@ html, body {
   gap: 2px;
 }
 
-/* ---------- 左二栏：吧频列表 ---------- */
+/* ---------- 左二栏：吧频列表（支持收起） ---------- */
 .sidebar-rooms {
   width: 248px;
   min-width: 220px;
@@ -306,6 +306,14 @@ html, body {
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
+  transition: width 0.18s ease, min-width 0.18s ease, opacity 0.18s ease;
+}
+.sidebar-rooms.collapsed {
+  width: 0;
+  min-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  border-right: none;
 }
 
 .rooms-header {
@@ -1198,59 +1206,17 @@ button {
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   color: var(--text-secondary);
-  cursor: pointer;
-  transition: border-color 0.12s, background 0.12s;
 }
-.reaction-pill:hover {
-  border-color: var(--accent);
-}
-.reaction-pill.active {
-  background: var(--bg-active);
-  border-color: var(--accent);
-  color: var(--accent);
-  font-weight: 600;
-}
-
-.reaction-popover {
-  position: fixed;
-  background: var(--bg-sidebar-2);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  box-shadow: var(--shadow);
-  padding: 8px 10px;
-  z-index: 150;
-}
-.reaction-emoji-row {
-  display: flex;
-  gap: 4px;
-}
-.reaction-pick-btn {
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  border: none;
-  background: transparent;
-  font-size: 18px;
-  cursor: pointer;
+.reaction-hint-badge {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  transition: transform 0.1s, background 0.12s;
-}
-.reaction-pick-btn:hover {
-  background: var(--bg-hover);
-  transform: scale(1.16);
-}
-.reaction-sync-opt {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px solid var(--border);
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 99px;
   font-size: 11.5px;
-  color: var(--text-secondary);
-  cursor: pointer;
+  background: rgba(76, 139, 245, 0.12);
+  border: 1px solid rgba(76, 139, 245, 0.25);
+  color: var(--accent);
 }
 
 .msg-vip-tag {
@@ -1514,6 +1480,322 @@ button {
 .icon-btn.active-toggle {
   background: var(--bg-active);
   color: var(--accent);
+}
+
+/* 吧频热度标签 */
+.room-name-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.room-hot-pill {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: rgba(245, 130, 50, 0.16);
+  color: #f59e0b;
+  flex-shrink: 0;
+  font-weight: 600;
+}
+.hot-value {
+  color: #f59e0b;
+  font-weight: 700;
+}
+
+/* 置顶公告横幅 */
+.pinned-announce-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 16px;
+  background: rgba(76, 139, 245, 0.1);
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+}
+.pinned-announce-tag {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--accent);
+  color: #fff;
+  flex-shrink: 0;
+}
+.pinned-announce-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.pinned-announce-text.expanded {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.pinned-announce-count {
+  font-size: 11px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+/* 多条公告列表与管理员列表 */
+.drawer-count-tag {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.announce-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+  max-height: 220px;
+  overflow-y: auto;
+}
+.announce-item {
+  padding: 8px 9px;
+  border-radius: 8px;
+  background: var(--bg-chat);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+}
+.announce-item.is-top {
+  border-color: rgba(76, 139, 245, 0.42);
+  background: rgba(76, 139, 245, 0.08);
+}
+.announce-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.announce-top-badge {
+  font-size: 10.5px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+.announce-item-body {
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-primary);
+  line-height: 1.5;
+}
+
+.admins-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.admin-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+.admin-item:hover {
+  background: var(--bg-hover);
+}
+.admin-info {
+  flex: 1;
+  min-width: 0;
+}
+.admin-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.admin-role-badge {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(229, 169, 60, 0.16);
+  color: var(--warning);
+  flex-shrink: 0;
+  font-weight: 600;
+}
+.admin-role-badge.owner {
+  background: rgba(235, 87, 87, 0.18);
+  color: #f87171;
+}
+
+/* 输入框上方清晰工具栏（表情/收藏 + 发图片） */
+.composer-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 7px;
+}
+.toolbar-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.14s, background 0.14s, color 0.14s;
+}
+.toolbar-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--bg-active);
+}
+.toolbar-btn-accent {
+  border-color: rgba(76, 139, 245, 0.35);
+  color: var(--accent);
+  background: rgba(76, 139, 245, 0.1);
+}
+.toolbar-btn-accent:hover {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
+
+/* 双标签表情面板 + 表情收藏夹 */
+.emoji-popover {
+  bottom: 108px;
+  width: 380px;
+}
+.emoji-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 10px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--bg-chat);
+  border: 1px solid var(--border);
+}
+.emoji-tab {
+  flex: 1;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.emoji-tab.active {
+  background: var(--accent);
+  color: #fff;
+}
+.fav-sticker-tip {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+}
+.fav-sticker-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 7px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.fav-sticker-item {
+  position: relative;
+  aspect-ratio: 1 / 1;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--bg-chat);
+  cursor: pointer;
+  transition: border-color 0.14s, transform 0.12s;
+}
+.fav-sticker-item:hover {
+  border-color: var(--accent);
+  transform: scale(1.03);
+}
+.fav-sticker-item img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.fav-sticker-del {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(0, 0, 0, 0.72);
+  color: #fff;
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.fav-sticker-item:hover .fav-sticker-del {
+  opacity: 1;
+}
+.fav-sticker-del:hover {
+  background: var(--danger);
+}
+
+/* 图片右键菜单 */
+.context-menu {
+  position: fixed;
+  min-width: 158px;
+  background: var(--bg-sidebar-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  padding: 5px;
+  z-index: 260;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.context-menu-item {
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 13px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.context-menu-item:hover {
+  background: var(--bg-active);
+  color: var(--accent);
+}
+
+/* 灯箱操作栏 */
+.lightbox-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  cursor: default;
+}
+.lightbox-actions {
+  display: flex;
+  gap: 10px;
 }
 
 .divider {

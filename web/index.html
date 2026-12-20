@@ -68,8 +68,8 @@
       </div>
     </aside>
 
-    <!-- 左二栏：当前贴吧的吧频列表 -->
-    <aside class="sidebar-rooms">
+    <!-- 左二栏：当前贴吧的吧频列表（默认收起，搜索/选吧后展开） -->
+    <aside id="sidebarRooms" class="sidebar-rooms collapsed">
       <div class="rooms-header">
         <div class="rooms-header-main">
           <div id="currentForumName" class="rooms-forum-name">选择一个贴吧</div>
@@ -78,6 +78,7 @@
         <div class="rooms-header-actions">
           <button id="btnPinForum" class="icon-btn" title="收藏当前贴吧" style="display:none;">☆</button>
           <button id="btnRefreshRooms" class="icon-btn" title="刷新吧频列表" style="display:none;">↻</button>
+          <button id="btnCollapseRooms" class="icon-btn" title="收起吧频列表">✕</button>
         </div>
       </div>
       <div id="listRooms" class="rooms-list">
@@ -113,6 +114,15 @@
         </div>
       </header>
 
+      <!-- 置顶公告常驻横幅 -->
+      <div id="pinnedAnnounceBar" class="pinned-announce-bar hidden">
+        <span class="pinned-announce-tag">📌 置顶公告</span>
+        <div id="pinnedAnnounceText" class="pinned-announce-text"></div>
+        <span id="pinnedAnnounceCount" class="pinned-announce-count hidden"></span>
+        <button id="btnOpenAllAnnounces" class="btn-ghost btn-xs">全部公告</button>
+        <button id="btnHidePinnedAnnounce" class="icon-btn icon-btn-xs" title="暂时隐藏横幅">✕</button>
+      </div>
+
       <!-- 特定成员 / 关键词历史发言筛选条 -->
       <div id="msgFilterBar" class="msg-filter-bar hidden">
         <div class="filter-bar-row">
@@ -140,11 +150,17 @@
 
       <footer class="chat-composer" id="chatComposer" style="display:none;">
         <div id="emojiPickerPopover" class="emoji-popover hidden">
-          <div class="emoji-popover-header">
-            <span>贴吧常用表情</span>
-            <span class="emoji-popover-tip">点击插入到输入框</span>
+          <div class="emoji-tabs">
+            <button id="tabTiebaEmojis" class="emoji-tab active" data-emoji-tab="tieba">贴吧表情</button>
+            <button id="tabFavoriteStickers" class="emoji-tab" data-emoji-tab="favorites">⭐ 表情收藏 (<span id="favStickerCount">0</span>)</button>
           </div>
-          <div id="emojiPickerGrid" class="emoji-grid"></div>
+          <div id="panelTiebaEmojis">
+            <div id="emojiPickerGrid" class="emoji-grid"></div>
+          </div>
+          <div id="panelFavoriteStickers" class="hidden">
+            <div class="fav-sticker-tip">点击收藏图片即可直接发送；在聊天图片上右键可收藏或下载</div>
+            <div id="favStickerGrid" class="fav-sticker-grid"></div>
+          </div>
         </div>
         <div id="pendingImageBar" class="pending-image-bar hidden">
           <img id="pendingImagePreview" class="pending-image-thumb" src="" alt="待发送图片" />
@@ -155,10 +171,18 @@
           <button id="btnClearPendingImage" class="icon-btn icon-btn-xs" title="取消图片">✕</button>
         </div>
         <div id="composerTags" class="composer-tags" style="display:none;"></div>
-        <div class="composer-box">
-          <button id="btnEmojiPicker" class="icon-btn" title="插入贴吧表情">😊</button>
-          <button id="btnPickImage" class="icon-btn" title="发送图片（也支持粘贴或拖拽图片）">🖼</button>
+        <div class="composer-toolbar">
+          <button id="btnEmojiPicker" class="toolbar-btn" title="插入贴吧表情或发送收藏表情包">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
+            <span>表情 / 收藏</span>
+          </button>
+          <button id="btnPickImage" class="toolbar-btn toolbar-btn-accent" title="选择本地图片发送（也支持 Ctrl+V 粘贴或拖拽）">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+            <span>发图片</span>
+          </button>
           <input id="inputImageFile" type="file" accept="image/*" style="display:none;" />
+        </div>
+        <div class="composer-box">
           <textarea
             id="inputMessage"
             rows="1"
@@ -177,8 +201,17 @@
       </div>
       <div class="drawer-scroll">
         <section class="drawer-card">
-          <div class="drawer-card-title">频道公告</div>
-          <div id="drawerAnnounce" class="drawer-announce">暂无公告</div>
+          <div class="drawer-card-header">
+            <span class="drawer-card-title">频道公告</span>
+            <span id="drawerAnnounceCount" class="drawer-count-tag"></span>
+          </div>
+          <div id="drawerAnnounceList" class="announce-list">
+            <div class="drawer-announce">暂无公告</div>
+          </div>
+          <div class="drawer-kv">
+            <span>吧频热度</span>
+            <span id="drawerHotNum" class="hot-value">-</span>
+          </div>
           <div class="drawer-kv">
             <span>房间 ID</span>
             <span id="drawerRoomId">-</span>
@@ -191,6 +224,14 @@
             <span>发言门槛</span>
             <span id="drawerThreshold">-</span>
           </div>
+        </section>
+
+        <section class="drawer-card" id="drawerAdminsCard" style="display:none;">
+          <div class="drawer-card-header">
+            <span class="drawer-card-title">吧频管理员 / 吧务</span>
+            <span id="drawerAdminsCount" class="drawer-count-tag"></span>
+          </div>
+          <div id="drawerAdminsList" class="admins-list"></div>
         </section>
 
         <section class="drawer-card" id="drawerRobotsCard" style="display:none;">
@@ -340,15 +381,6 @@
     </div>
   </div>
 
-  <!-- 给发言贴表情浮层 -->
-  <div id="reactionPopover" class="reaction-popover hidden">
-    <div id="reactionEmojiRow" class="reaction-emoji-row"></div>
-    <label class="reaction-sync-opt">
-      <input id="chkSyncReaction" type="checkbox" />
-      <span>同时以 @TA 发送到吧频</span>
-    </label>
-  </div>
-
   <!-- 原始消息结构查看模态框 -->
   <div id="modalRawMsg" class="modal-overlay hidden">
     <div class="modal-card">
@@ -366,9 +398,21 @@
     </div>
   </div>
 
+  <!-- 图片右键上下文菜单 -->
+  <div id="imgContextMenu" class="context-menu hidden">
+    <button class="context-menu-item" id="ctxCollectImg">⭐ 收藏到表情包</button>
+    <button class="context-menu-item" id="ctxDownloadImg">💾 下载原图到本地</button>
+  </div>
+
   <!-- 图片灯箱 -->
   <div id="imageLightbox" class="lightbox hidden">
-    <img id="lightboxImg" src="" alt="预览图片" />
+    <div class="lightbox-inner">
+      <img id="lightboxImg" src="" alt="预览图片" />
+      <div class="lightbox-actions">
+        <button id="btnLightboxCollect" class="btn-primary btn-sm">⭐ 收藏到表情包</button>
+        <button id="btnLightboxDownload" class="btn-ghost btn-sm" style="background:rgba(20,23,31,0.8);color:#fff;">💾 下载原图</button>
+      </div>
+    </div>
   </div>
 
   <!-- Toast 容器 -->

@@ -18,6 +18,11 @@ config.json
 *.log
 .env
 
+# Packet-capture tooling output (CA private key & captured traffic - NEVER commit)
+tools/capture/conf/
+tools/capture/captured.jsonl
+tools/capture/debug.log
+
 # OS & IDE files
 .DS_Store
 Thumbs.db

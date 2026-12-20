@@ -96,7 +96,13 @@ class ChannelWebServer:
         app.router.add_get("/api/rooms/{room_id}/messages/{msg_id}/raw", self._handle_get_raw_message)
         app.router.add_post("/api/rooms/{room_id}/send", self._handle_send_message)
         app.router.add_post("/api/rooms/{room_id}/send_image", self._handle_send_image)
+        app.router.add_post("/api/rooms/{room_id}/send_image_url", self._handle_send_image_url)
         app.router.add_post("/api/rooms/{room_id}/withdraw", self._handle_withdraw)
+
+        # 表情收藏夹
+        app.router.add_get("/api/stickers", self._handle_get_stickers)
+        app.router.add_post("/api/stickers", self._handle_add_sticker)
+        app.router.add_delete("/api/stickers/{sticker_id}", self._handle_delete_sticker)
         app.router.add_get("/api/rooms/{room_id}/blocks", self._handle_get_blocks)
         app.router.add_post("/api/rooms/{room_id}/block", self._handle_block_user)
         app.router.add_post("/api/rooms/{room_id}/unblock", self._handle_unblock_user)
@@ -175,6 +181,7 @@ class ChannelWebServer:
             "theme": self.config.get("theme", "dark"),
             "pinned_forums": self.config.get("pinned_forums", []),
             "recent_rooms": self.config.get("recent_rooms", []),
+            "favorite_stickers": self.config.get_favorite_stickers(),
             "has_saved_bduss": bool(self.config.get("bduss")),
             "auto_poll": self.config.get("auto_poll", True),
             "poll_interval": self.config.get("poll_interval", 3.5),
@@ -411,6 +418,57 @@ class ChannelWebServer:
         except Exception as exc:
             return _json_err(str(exc), status=400)
 
+    async def _handle_send_image_url(self, request: web.Request) -> web.Response:
+        """根据收藏的表情图片 URL 拉取图片字节并发送到当前吧频。"""
+        try:
+            room_id = int(request.match_info["room_id"])
+            body = await request.json()
+            url = str(body.get("url") or "").strip()
+            fid = int(body.get("fid") or self.service.get_status().get("active_fid") or 0)
+            if not url:
+                return _json_err("缺少图片地址")
+            if url.startswith("//"):
+                url = "https:" + url
+
+            data, content_type = await self._download_proxied_image_bytes(url)
+            if not data:
+                return _json_err("拉取收藏图片失败，请稍后重试")
+
+            ext = "gif" if "gif" in content_type else ("png" if "png" in content_type else ("webp" if "webp" in content_type else "jpg"))
+            result = await self.service.send_image_message(
+                room_id=room_id,
+                fid=fid,
+                image_bytes=data,
+                filename=f"sticker.{ext}",
+                content_type=content_type,
+            )
+            return _json_ok(result)
+        except Exception as exc:
+            return _json_err(str(exc), status=400)
+
+    async def _handle_get_stickers(self, request: web.Request) -> web.Response:
+        return _json_ok(self.config.get_favorite_stickers())
+
+    async def _handle_add_sticker(self, request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+            url = str(body.get("url") or "").strip()
+            name = str(body.get("name") or "").strip()
+            if not url:
+                return _json_err("图片地址不能为空")
+            stickers = self.config.add_favorite_sticker(url, name)
+            return _json_ok(stickers)
+        except Exception as exc:
+            return _json_err(str(exc), status=400)
+
+    async def _handle_delete_sticker(self, request: web.Request) -> web.Response:
+        try:
+            sid = request.match_info["sticker_id"]
+            stickers = self.config.remove_favorite_sticker(sid)
+            return _json_ok(stickers)
+        except Exception as exc:
+            return _json_err(str(exc), status=400)
+
     async def _handle_withdraw(self, request: web.Request) -> web.Response:
         try:
             room_id = int(request.match_info["room_id"])
@@ -456,10 +514,7 @@ class ChannelWebServer:
         except Exception as exc:
             return _json_err(str(exc), status=400)
 
-    async def _handle_image_proxy(self, request: web.Request) -> web.StreamResponse:
-        url = request.query.get("url", "").strip()
-        if not url:
-            return web.Response(status=400)
+    async def _download_proxied_image_bytes(self, url: str) -> tuple[bytes, str]:
         if url.startswith("//"):
             url = "https:" + url
         parsed = urlparse(url)
@@ -467,55 +522,64 @@ class ChannelWebServer:
         if parsed.scheme not in ("http", "https") or not any(
             host == d or host.endswith("." + d) for d in ALLOWED_IMAGE_DOMAINS
         ):
-            return web.Response(status=403)
+            raise PermissionError("不支持的图片域名")
 
         if not self._img_session:
-            return web.Response(status=503)
+            raise RuntimeError("图片代理会话未就绪")
 
-        # 百度贴吧图床防盗链策略：
-        # 1) 优先空 Referer（绝大多数贴吧图床/tiebapic/imgsrc 对空 Referer 直接返回原图，带错 Referer 反而返回默认占位图）
-        # 2) 若失败再依次尝试 Referer: tieba.baidu.com 与 aiotieba 内置 get_image_bytes
         header_variants = [
             {},
             {"Referer": "tieba.baidu.com"},
             {"Referer": "https://tieba.baidu.com/"},
         ]
-
-        last_status = 502
         for extra_headers in header_variants:
             try:
                 async with self._img_session.get(
                     url, headers=extra_headers, allow_redirects=True
                 ) as resp:
-                    last_status = resp.status
                     if resp.status != 200:
                         continue
                     data = await resp.read()
                     content_type = resp.headers.get("Content-Type", "image/jpeg")
                     final_url = str(resp.url).lower()
-                    # 避开防盗链重定向到默认 error/default 图的情况
                     if data and "image" in content_type.lower() and "anti" not in final_url:
-                        return web.Response(
-                            body=data,
-                            content_type=content_type,
-                            headers={"Cache-Control": "public, max-age=3600"},
-                        )
+                        return data, content_type
             except Exception:
                 continue
 
-        # 兜底：通过 aiotieba 官方图片接口拉取
         try:
             raw_bytes = await self.service.fetch_image_bytes(url)
             if raw_bytes:
-                return web.Response(
-                    body=raw_bytes,
-                    content_type="image/jpeg",
-                    headers={"Cache-Control": "public, max-age=3600"},
-                )
+                return raw_bytes, "image/jpeg"
         except Exception:
             pass
+        return b"", "image/jpeg"
 
-        return web.Response(status=last_status)
+    async def _handle_image_proxy(self, request: web.Request) -> web.StreamResponse:
+        url = request.query.get("url", "").strip()
+        download = request.query.get("download", "") == "1"
+        if not url:
+            return web.Response(status=400)
+        try:
+            data, content_type = await self._download_proxied_image_bytes(url)
+        except PermissionError:
+            return web.Response(status=403)
+        except RuntimeError:
+            return web.Response(status=503)
+
+        if not data:
+            return web.Response(status=502)
+
+        headers = {"Cache-Control": "public, max-age=3600"}
+        if download:
+            ext = "gif" if "gif" in content_type else ("png" if "png" in content_type else ("webp" if "webp" in content_type else "jpg"))
+            headers["Content-Disposition"] = f'attachment; filename="tieba_image.{ext}"'
+
+        return web.Response(
+            body=data,
+            content_type=content_type,
+            headers=headers,
+        )
 
     async def _handle_open_url(self, request: web.Request) -> web.Response:
         try:
