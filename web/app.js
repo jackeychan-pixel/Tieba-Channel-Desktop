@@ -107,6 +107,7 @@
     pendingImageFile: null, // File object
     pendingImageObjectUrl: "",
     pendingBlockUser: null, // { user_id, nick_name }
+    punishMode: "channel", // "channel" | "forum"
     pendingWithdraw: null, // { mode: 'single'|'batch', msgIds: [], label: '', preview: '' }
     contextImgUrl: "",
     lightboxRawUrl: "",
@@ -561,7 +562,8 @@
       $("drawerThreshold").textContent = `Lv.${detail.chat_threshold || 0}`;
       renderAdmins(detail.admins || []);
       renderRobots(detail.robots || []);
-      $("drawerBlocksList").innerHTML = '<div class="empty-hint">点击刷新加载禁言用户</div>';
+      $("drawerBlocksList").innerHTML = '<div class="empty-hint">点击刷新加载频道禁言用户</div>';
+      loadLoopBlocks();
 
       // 渲染消息
       $("chatMessages").innerHTML = "";
@@ -743,7 +745,7 @@
     }
     if (m.user_id && !m.is_self) {
       actions.push(
-        `<button class="msg-action-btn danger" data-action="block" data-uid="${m.user_id}" data-name="${escapeHtml(nick)}">禁言</button>`
+        `<button class="msg-action-btn danger" data-action="block" data-uid="${m.user_id}" data-name="${escapeHtml(nick)}" title="频道禁言或贴吧封禁">禁言/封禁</button>`
       );
     }
     actions.push(
@@ -1328,7 +1330,41 @@
     }
   }
 
-  /* ---------- 禁言列表 ---------- */
+  /* ---------- 频道禁言列表 & 贴吧10天循环封禁列表 ---------- */
+  async function loadLoopBlocks() {
+    if (!state.currentRoom || !state.currentRoom.fid) return;
+    try {
+      const items = await api(`/api/forums/${state.currentRoom.fid}/loop_blocks`);
+      if (!items || !items.length) {
+        $("drawerLoopBlocksList").innerHTML = '<div class="empty-hint">当前无贴吧10天循环封禁任务</div>';
+        return;
+      }
+      $("drawerLoopBlocksList").innerHTML = items
+        .map((it) => {
+          const nextStr = it.next_block_time ? formatTime(it.next_block_time) : "-";
+          const errHtml = it.last_error
+            ? `<div class="block-time" style="color:var(--danger);">上次失败：${escapeHtml(it.last_error)}</div>`
+            : "";
+          return `
+            <div class="block-item">
+              <div style="min-width:0;flex:1;">
+                <div>${escapeHtml(it.nick_name || `UID ${it.user_id}`)} <span class="badge">已封 ${it.run_count || 1} 次</span></div>
+                <div class="block-time">下次自动续封：${escapeHtml(nextStr)}</div>
+                ${errHtml}
+              </div>
+              <div style="display:flex;gap:4px;flex-shrink:0;">
+                <button class="btn-ghost btn-xs" data-run-loop-id="${escapeHtml(it.id)}" title="立即执行一次10天贴吧封禁">续封</button>
+                <button class="btn-danger btn-xs" data-del-loop-id="${escapeHtml(it.id)}" title="停止循环封禁">停止</button>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+    } catch (err) {
+      $("drawerLoopBlocksList").innerHTML = `<div class="empty-hint">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
   async function loadBlocks() {
     if (!state.currentRoom) return;
     $("drawerBlocksList").innerHTML = '<div class="empty-hint">加载中...</div>';
@@ -1689,19 +1725,54 @@
       openModal("modalConfirmWithdraw");
     });
 
-    const openQuickBlockForFiltered = (durationVal) => {
-      if (!state.currentRoom || !state.filterMemberKey.startsWith("uid:")) return;
-      const uid = Number(state.filterMemberKey.slice(4));
-      const sample = state.messages.find((m) => m.user_id === uid);
-      const nick = sample?.sender?.nick_name || `吧友 ${uid}`;
+    const switchPunishTab = (mode) => {
+      state.punishMode = mode === "forum" ? "forum" : "channel";
+      const isForum = state.punishMode === "forum";
+      $("tabPunishChannel").classList.toggle("active", !isForum);
+      $("tabPunishForum").classList.toggle("active", isForum);
+      $("panelPunishChannel").classList.toggle("hidden", isForum);
+      $("panelPunishForum").classList.toggle("hidden", !isForum);
+      $("btnConfirmBlock").textContent = isForum ? "确认贴吧封禁" : "确认频道禁言";
+      $("loopBlockHint").classList.toggle("hidden", $("selectForumBlockMode").value !== "loop10");
+    };
+    $("tabPunishChannel").addEventListener("click", () => switchPunishTab("channel"));
+    $("tabPunishForum").addEventListener("click", () => switchPunishTab("forum"));
+    $("selectForumBlockMode").addEventListener("change", (e) => {
+      $("loopBlockHint").classList.toggle("hidden", e.target.value !== "loop10");
+    });
+
+    const openPunishModal = (uid, nick, mode = "channel", presetVal = "") => {
       state.pendingBlockUser = { user_id: uid, nick_name: nick };
       $("blockTargetName").textContent = nick;
-      $("selectBlockDuration").value = durationVal;
-      $("chkAlsoForumBlock").checked = false;
+      $("inputForumBlockReason").value = "";
+      if (mode === "forum") {
+        $("selectForumBlockMode").value = presetVal || "1";
+        switchPunishTab("forum");
+      } else {
+        $("selectBlockDuration").value = presetVal || "1d";
+        switchPunishTab("channel");
+      }
       openModal("modalBlock");
     };
-    $("btnQuickBlock1d").addEventListener("click", () => openQuickBlockForFiltered("1d"));
-    $("btnQuickBlockLong").addEventListener("click", () => openQuickBlockForFiltered("30d"));
+
+    const getFilteredUidAndNick = () => {
+      if (!state.currentRoom || !state.filterMemberKey.startsWith("uid:")) return null;
+      const uid = Number(state.filterMemberKey.slice(4));
+      const sample = state.messages.find((m) => m.user_id === uid);
+      return { uid, nick: sample?.sender?.nick_name || `吧友 ${uid}` };
+    };
+    $("btnQuickChannelMute").addEventListener("click", () => {
+      const t = getFilteredUidAndNick();
+      if (t) openPunishModal(t.uid, t.nick, "channel", "1d");
+    });
+    $("btnQuickForumBan1d").addEventListener("click", () => {
+      const t = getFilteredUidAndNick();
+      if (t) openPunishModal(t.uid, t.nick, "forum", "1");
+    });
+    $("btnQuickForumBanLoop").addEventListener("click", () => {
+      const t = getFilteredUidAndNick();
+      if (t) openPunishModal(t.uid, t.nick, "forum", "loop10");
+    });
 
     $("btnRefreshMsgs").addEventListener("click", async () => {
       if (!state.currentRoom) return;
@@ -1794,11 +1865,7 @@
         $("withdrawPreviewBox").classList.remove("hidden");
         openModal("modalConfirmWithdraw");
       } else if (action === "block") {
-        state.pendingBlockUser = { user_id: Number(btn.dataset.uid), nick_name: btn.dataset.name };
-        $("blockTargetName").textContent = btn.dataset.name;
-        $("selectBlockDuration").value = "1d";
-        $("chkAlsoForumBlock").checked = false;
-        openModal("modalBlock");
+        openPunishModal(Number(btn.dataset.uid), btn.dataset.name, "channel", "1d");
       } else if (action === "raw") {
         try {
           const data = await api(`/api/rooms/${state.currentRoom.room_id}/messages/${btn.dataset.msgId}/raw`);
@@ -1854,23 +1921,57 @@
       }
     });
 
-    // 确认禁言 / 封禁
+    // 确认频道禁言 / 贴吧封禁 / 贴吧10天循环封禁
     $("btnConfirmBlock").addEventListener("click", async () => {
       if (!state.currentRoom || !state.pendingBlockUser) return;
+      const target = state.pendingBlockUser;
+      const btn = $("btnConfirmBlock");
+      btn.disabled = true;
       try {
-        const res = await api(`/api/rooms/${state.currentRoom.room_id}/block`, {
-          method: "POST",
-          body: JSON.stringify({
-            fid: state.currentRoom.fid,
-            user_id: state.pendingBlockUser.user_id,
-            duration: $("selectBlockDuration").value,
-            also_forum_block: $("chkAlsoForumBlock").checked,
-          }),
-        });
-        closeModal("modalBlock");
-        showToast(`已封禁 ${state.pendingBlockUser.nick_name}${res.detail || ""}`, "success");
+        if (state.punishMode === "channel") {
+          await api(`/api/rooms/${state.currentRoom.room_id}/block`, {
+            method: "POST",
+            body: JSON.stringify({
+              fid: state.currentRoom.fid,
+              user_id: target.user_id,
+              duration: $("selectBlockDuration").value,
+            }),
+          });
+          closeModal("modalBlock");
+          showToast(`已在当前吧频禁言 ${target.nick_name}`, "success");
+        } else {
+          const modeVal = $("selectForumBlockMode").value;
+          const reason = $("inputForumBlockReason").value.trim();
+          if (modeVal === "loop10") {
+            await api(`/api/forums/${state.currentRoom.fid}/loop_blocks`, {
+              method: "POST",
+              body: JSON.stringify({
+                user_id: target.user_id,
+                nick_name: target.nick_name,
+                fname: state.currentRoom.fname || "",
+                reason,
+              }),
+            });
+            closeModal("modalBlock");
+            showToast(`已对 ${target.nick_name} 执行贴吧10天封禁并开启循环自动续封`, "success");
+            loadLoopBlocks();
+          } else {
+            await api(`/api/forums/${state.currentRoom.fid}/block`, {
+              method: "POST",
+              body: JSON.stringify({
+                user_id: target.user_id,
+                day: Number(modeVal) || 1,
+                reason,
+              }),
+            });
+            closeModal("modalBlock");
+            showToast(`已对 ${target.nick_name} 执行贴吧封禁 ${modeVal} 天`, "success");
+          }
+        }
       } catch (err) {
         showToast(err.message, "error");
+      } finally {
+        btn.disabled = false;
       }
     });
 
@@ -1902,6 +2003,37 @@
       renderComposerTags();
       $("inputMessage").focus();
       showToast(`已选择机器人技能：${chip.dataset.skillName}`);
+    });
+
+    // 贴吧 10 天循环封禁管理
+    $("btnLoadLoopBlocks").addEventListener("click", loadLoopBlocks);
+    $("drawerLoopBlocksList").addEventListener("click", async (e) => {
+      if (!state.currentRoom) return;
+      const runBtn = e.target.closest("[data-run-loop-id]");
+      if (runBtn) {
+        try {
+          await api(`/api/forums/${state.currentRoom.fid}/loop_blocks/${encodeURIComponent(runBtn.dataset.runLoopId)}/run`, {
+            method: "POST",
+          });
+          showToast("已手动续封 10 天", "success");
+          loadLoopBlocks();
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+        return;
+      }
+      const delBtn = e.target.closest("[data-del-loop-id]");
+      if (delBtn) {
+        try {
+          await api(`/api/forums/loop_blocks/${encodeURIComponent(delBtn.dataset.delLoopId)}`, {
+            method: "DELETE",
+          });
+          showToast("已停止该用户的循环封禁");
+          loadLoopBlocks();
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      }
     });
 
     // 禁言列表刷新与解禁

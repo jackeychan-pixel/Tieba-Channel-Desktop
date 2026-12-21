@@ -52,6 +52,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "recent_rooms": [],
     "favorite_stickers": [],
     "cached_follow_forums": [],
+    "loop_forum_blocks": [],
     "poll_interval": 3.5,
     "auto_poll": True,
 }
@@ -153,3 +154,32 @@ class ConfigStore:
         self._data["favorite_stickers"] = stickers
         self.save()
         return stickers
+
+    # ---------- 贴吧 10 天循环封禁任务 ----------
+
+    def get_loop_forum_blocks(self, fid: int = 0) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = list(self._data.get("loop_forum_blocks", []))
+        if fid:
+            return [x for x in items if int(x.get("fid") or 0) == int(fid)]
+        return items
+
+    def upsert_loop_forum_block(self, entry: dict[str, Any]) -> list[dict[str, Any]]:
+        fid = int(entry["fid"])
+        uid = int(entry["user_id"])
+        key = f"{fid}:{uid}"
+        entry["id"] = key
+        items: list[dict[str, Any]] = [
+            x for x in self._data.get("loop_forum_blocks", []) if x.get("id") != key
+        ]
+        items.insert(0, entry)
+        self._data["loop_forum_blocks"] = items
+        self.save()
+        return items
+
+    def remove_loop_forum_block(self, task_id: str) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = [
+            x for x in self._data.get("loop_forum_blocks", []) if x.get("id") != task_id
+        ]
+        self._data["loop_forum_blocks"] = items
+        self.save()
+        return items

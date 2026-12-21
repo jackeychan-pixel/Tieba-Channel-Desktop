@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 import webbrowser
 from typing import Any, Callable
 from urllib.parse import urlparse
@@ -50,6 +51,7 @@ class ChannelWebServer:
         self._img_session: aiohttp.ClientSession | None = None
         self._auto_logging_in: bool = False
         self._auto_login_task: asyncio.Task[None] | None = None
+        self._loop_block_task: asyncio.Task[None] | None = None
         self.service.on_event(self.broadcast)
 
     async def broadcast(self, event: dict[str, Any]) -> None:
@@ -110,6 +112,13 @@ class ChannelWebServer:
         app.router.add_post("/api/rooms/{room_id}/block", self._handle_block_user)
         app.router.add_post("/api/rooms/{room_id}/unblock", self._handle_unblock_user)
 
+        # 贴吧封禁与 10 天循环贴吧封禁
+        app.router.add_post("/api/forums/{fid}/block", self._handle_forum_block)
+        app.router.add_get("/api/forums/{fid}/loop_blocks", self._handle_get_loop_blocks)
+        app.router.add_post("/api/forums/{fid}/loop_blocks", self._handle_add_loop_block)
+        app.router.add_post("/api/forums/{fid}/loop_blocks/{task_id}/run", self._handle_run_loop_block_now)
+        app.router.add_delete("/api/forums/loop_blocks/{task_id}", self._handle_delete_loop_block)
+
         # 图片防盗链代理与外链打开
         app.router.add_get("/api/proxy/image", self._handle_image_proxy)
         app.router.add_post("/api/open_url", self._handle_open_url)
@@ -131,12 +140,53 @@ class ChannelWebServer:
             auto_poll=self.config.get("auto_poll", True),
             poll_interval=self.config.get("poll_interval", 3.5),
         )
+        # 启动 10 天循环贴吧封禁后台守护协程
+        self._loop_block_task = asyncio.create_task(self._loop_block_scheduler(), name="loop-forum-blocker")
+
         # 如果已保存 BDUSS，尝试后台自动登录（带重试）
         saved_bduss = self.config.get("bduss", "")
         saved_stoken = self.config.get("stoken", "")
         if saved_bduss:
             self._auto_logging_in = True
             self._auto_login_task = asyncio.create_task(self._try_auto_login(saved_bduss, saved_stoken))
+
+    async def _loop_block_scheduler(self) -> None:
+        """每 10 分钟检查一次 10 天循环贴吧封禁列表，到期（9天23小时）自动无缝续封。"""
+        RENEW_INTERVAL = 10 * 86400 - 3600  # 提前 1 小时续封，避免空窗
+        while True:
+            try:
+                await asyncio.sleep(30)
+                if not self.service.is_logged_in:
+                    continue
+                now = int(time.time())
+                tasks = self.config.get_loop_forum_blocks()
+                for item in tasks:
+                    next_ts = int(item.get("next_block_time") or 0)
+                    if next_ts <= now:
+                        fid = int(item["fid"])
+                        uid = int(item["user_id"])
+                        reason = str(item.get("reason") or "循环封禁")
+                        try:
+                            await self.service.forum_block_user(fid, uid, day=10, reason=reason)
+                            item["last_block_time"] = now
+                            item["next_block_time"] = now + RENEW_INTERVAL
+                            item["last_error"] = ""
+                            item["run_count"] = int(item.get("run_count") or 0) + 1
+                            self.config.upsert_loop_forum_block(item)
+                            logger.info("Auto-renewed 10d forum block for uid=%s in fid=%s", uid, fid)
+                        except Exception as exc:
+                            item["last_error"] = str(exc)
+                            # 失败后 30 分钟后重试，不死循环刷请求
+                            item["next_block_time"] = now + 1800
+                            self.config.upsert_loop_forum_block(item)
+                            logger.warning("Auto-renew 10d forum block failed uid=%s: %s", uid, exc)
+                        await asyncio.sleep(1.0)
+                await asyncio.sleep(570)  # 合计约 10 分钟巡检一次
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                logger.debug("Loop block scheduler error: %s", exc)
+                await asyncio.sleep(60)
 
     async def _try_auto_login(self, bduss: str, stoken: str) -> None:
         self._auto_logging_in = True
@@ -156,6 +206,12 @@ class ChannelWebServer:
             await self.broadcast({"type": "status", "data": self._build_status_payload()})
 
     async def _on_cleanup(self, app: web.Application) -> None:
+        if self._loop_block_task and not self._loop_block_task.done():
+            self._loop_block_task.cancel()
+            try:
+                await self._loop_block_task
+            except asyncio.CancelledError:
+                pass
         for ws in list(self._ws_clients):
             await ws.close()
         self._ws_clients.clear()
@@ -533,18 +589,95 @@ class ChannelWebServer:
             return _json_err(str(exc), status=400)
 
     async def _handle_block_user(self, request: web.Request) -> web.Response:
+        """频道内禁言（仅限制在吧频发言）。"""
         try:
             room_id = int(request.match_info["room_id"])
             body = await request.json()
             fid = int(body.get("fid") or self.service.get_status().get("active_fid") or 0)
             user_id = int(body["user_id"])
             duration = str(body.get("duration") or "1d")
-            also_forum_block = bool(body.get("also_forum_block", False))
-            reason = str(body.get("reason") or "")
-            result = await self.service.block_user(
-                fid, room_id, user_id, duration, also_forum_block=also_forum_block, reason=reason
-            )
+            result = await self.service.block_user(fid, room_id, user_id, duration)
             return _json_ok(result)
+        except Exception as exc:
+            return _json_err(str(exc), status=400)
+
+    async def _handle_forum_block(self, request: web.Request) -> web.Response:
+        """贴吧单次封禁（1 / 3 / 10 天，限制在吧内发帖回帖）。"""
+        try:
+            fid = int(request.match_info["fid"])
+            body = await request.json()
+            user_id = int(body["user_id"])
+            day = int(body.get("day") or 1)
+            reason = str(body.get("reason") or "")
+            result = await self.service.forum_block_user(fid, user_id, day=day, reason=reason)
+            return _json_ok(result)
+        except Exception as exc:
+            return _json_err(str(exc), status=400)
+
+    async def _handle_get_loop_blocks(self, request: web.Request) -> web.Response:
+        try:
+            fid = int(request.match_info["fid"])
+            return _json_ok(self.config.get_loop_forum_blocks(fid))
+        except Exception as exc:
+            return _json_err(str(exc), status=400)
+
+    async def _handle_add_loop_block(self, request: web.Request) -> web.Response:
+        """添加 10 天循环贴吧封禁任务，并立即执行首次 10 天封禁。"""
+        try:
+            fid = int(request.match_info["fid"])
+            body = await request.json()
+            user_id = int(body["user_id"])
+            nick_name = str(body.get("nick_name") or f"吧友 {user_id}").strip()
+            fname = str(body.get("fname") or "").strip()
+            reason = str(body.get("reason") or "违反吧规（10天循环封禁）").strip()
+
+            # 立刻执行首次 10 天贴吧封禁
+            await self.service.forum_block_user(fid, user_id, day=10, reason=reason)
+            now = int(time.time())
+            entry = {
+                "fid": fid,
+                "fname": fname,
+                "user_id": user_id,
+                "nick_name": nick_name,
+                "reason": reason,
+                "day": 10,
+                "last_block_time": now,
+                "next_block_time": now + (10 * 86400 - 3600),
+                "run_count": 1,
+                "last_error": "",
+            }
+            self.config.upsert_loop_forum_block(entry)
+            return _json_ok(self.config.get_loop_forum_blocks(fid))
+        except Exception as exc:
+            return _json_err(str(exc), status=400)
+
+    async def _handle_run_loop_block_now(self, request: web.Request) -> web.Response:
+        """手动立即续封一次 10 天。"""
+        try:
+            fid = int(request.match_info["fid"])
+            task_id = request.match_info["task_id"]
+            tasks = self.config.get_loop_forum_blocks(fid)
+            target = next((x for x in tasks if x.get("id") == task_id), None)
+            if not target:
+                return _json_err("未找到该循环封禁任务", status=404)
+            await self.service.forum_block_user(
+                int(target["fid"]), int(target["user_id"]), day=10, reason=str(target.get("reason") or "")
+            )
+            now = int(time.time())
+            target["last_block_time"] = now
+            target["next_block_time"] = now + (10 * 86400 - 3600)
+            target["run_count"] = int(target.get("run_count") or 0) + 1
+            target["last_error"] = ""
+            self.config.upsert_loop_forum_block(target)
+            return _json_ok(self.config.get_loop_forum_blocks(fid))
+        except Exception as exc:
+            return _json_err(str(exc), status=400)
+
+    async def _handle_delete_loop_block(self, request: web.Request) -> web.Response:
+        try:
+            task_id = request.match_info["task_id"]
+            self.config.remove_loop_forum_block(task_id)
+            return _json_ok({"removed": task_id})
         except Exception as exc:
             return _json_err(str(exc), status=400)
 

@@ -146,8 +146,9 @@
           <span class="filter-admin-tag">🛡 管理员快捷操作</span>
           <span id="adminMemberTargetLabel" class="filter-admin-target"></span>
           <button id="btnBatchWithdrawMember" class="btn-danger btn-xs">批量撤回已筛选发言</button>
-          <button id="btnQuickBlock1d" class="btn-ghost btn-xs">封禁 1 天</button>
-          <button id="btnQuickBlockLong" class="btn-danger btn-xs">长期封禁(30天)</button>
+          <button id="btnQuickChannelMute" class="btn-ghost btn-xs">频道禁言</button>
+          <button id="btnQuickForumBan1d" class="btn-ghost btn-xs">贴吧封禁(1天)</button>
+          <button id="btnQuickForumBanLoop" class="btn-danger btn-xs">贴吧10天循环封禁</button>
         </div>
         <div id="filterSummary" class="filter-summary"></div>
       </div>
@@ -256,11 +257,21 @@
 
         <section class="drawer-card">
           <div class="drawer-card-header">
-            <span class="drawer-card-title">禁言列表（吧务）</span>
+            <span class="drawer-card-title">频道禁言列表（仅吧频）</span>
             <button id="btnLoadBlocks" class="btn-ghost btn-xs">刷新</button>
           </div>
           <div id="drawerBlocksList" class="blocks-list">
-            <div class="empty-hint">点击刷新加载禁言用户</div>
+            <div class="empty-hint">点击刷新加载频道禁言用户</div>
+          </div>
+        </section>
+
+        <section class="drawer-card">
+          <div class="drawer-card-header">
+            <span class="drawer-card-title">贴吧10天循环封禁（吧内）</span>
+            <button id="btnLoadLoopBlocks" class="btn-ghost btn-xs">刷新</button>
+          </div>
+          <div id="drawerLoopBlocksList" class="blocks-list">
+            <div class="empty-hint">当前无贴吧循环封禁任务</div>
           </div>
         </section>
       </div>
@@ -368,34 +379,60 @@
     </div>
   </div>
 
-  <!-- 禁言/封禁模态框 -->
+  <!-- 频道禁言 / 贴吧封禁 双模式模态框 -->
   <div id="modalBlock" class="modal-overlay hidden">
-    <div class="modal-card modal-sm">
+    <div class="modal-card">
       <div class="modal-header">
-        <h3>禁言 / 封禁成员（管理员）</h3>
+        <h3>成员处罚（管理员 / 吧务）</h3>
         <button class="icon-btn icon-btn-xs" data-close-modal="modalBlock">✕</button>
       </div>
       <div class="modal-body">
         <p class="block-target-tip">目标用户：<strong id="blockTargetName">-</strong></p>
-        <div class="form-group">
-          <label for="selectBlockDuration">禁言时长</label>
-          <select id="selectBlockDuration">
-            <option value="1h">1 小时</option>
-            <option value="12h">12 小时</option>
-            <option value="1d" selected>1 天</option>
-            <option value="7d">7 天</option>
-            <option value="15d">15 天</option>
-            <option value="30d">长期封禁（30 天，吧频最高时长）</option>
-          </select>
+        <div class="login-tabs" style="margin-bottom:12px;">
+          <button id="tabPunishChannel" class="login-tab active" data-punish-tab="channel">🔇 频道内禁言</button>
+          <button id="tabPunishForum" class="login-tab" data-punish-tab="forum">🚫 贴吧封禁</button>
         </div>
-        <label class="checkbox-row" style="margin-top:8px;">
-          <input id="chkAlsoForumBlock" type="checkbox" />
-          <span>同时在所属贴吧全吧封禁（需具备吧务权限）</span>
-        </label>
+
+        <!-- 模式一：频道内禁言（仅吧频） -->
+        <div id="panelPunishChannel">
+          <p class="settings-desc" style="margin-bottom:10px;">仅限制该用户在当前<strong>吧频频道</strong>内发言，不影响其在贴吧发帖回帖。</p>
+          <div class="form-group">
+            <label for="selectBlockDuration">频道禁言时长</label>
+            <select id="selectBlockDuration">
+              <option value="1h">1 小时</option>
+              <option value="12h">12 小时</option>
+              <option value="1d" selected>1 天</option>
+              <option value="7d">7 天</option>
+              <option value="15d">15 天</option>
+              <option value="30d">30 天（频道最高时长）</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- 模式二：贴吧封禁（全吧发帖回帖 + 10天循环） -->
+        <div id="panelPunishForum" class="hidden">
+          <p class="settings-desc" style="margin-bottom:10px;">限制该用户在所属<strong>贴吧</strong>内发帖与回帖（需具备本吧大吧主/小吧主权限）。</p>
+          <div class="form-group">
+            <label for="selectForumBlockMode">贴吧封禁时长</label>
+            <select id="selectForumBlockMode">
+              <option value="1">1 天</option>
+              <option value="3">3 天</option>
+              <option value="10">10 天</option>
+              <option value="loop10">🔄 10 天循环封禁（到期自动无缝续封）</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="inputForumBlockReason">封禁理由（选填）</label>
+            <input id="inputForumBlockReason" type="text" placeholder="例如：违反吧规" />
+          </div>
+          <p id="loopBlockHint" class="settings-desc hidden" style="color:var(--warning);">
+            开启 10 天循环封禁后：立即执行一次 10 天贴吧封禁，客户端运行期间每 9 天 23 小时自动续封一次，可在右侧抽屉随时手动续封或停止循环。
+          </p>
+        </div>
       </div>
       <div class="modal-footer">
         <button class="btn-ghost" data-close-modal="modalBlock">取消</button>
-        <button id="btnConfirmBlock" class="btn-danger">确认封禁</button>
+        <button id="btnConfirmBlock" class="btn-danger">确认执行</button>
       </div>
     </div>
   </div>

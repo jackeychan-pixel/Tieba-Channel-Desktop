@@ -1934,30 +1934,32 @@ class TiebaChannelService:
         room_id: int,
         user_id: int,
         duration_key: str = "1d",
-        also_forum_block: bool = False,
-        reason: str = "",
     ) -> dict[str, Any]:
-        """吧频禁言（支持 1小时/12小时/1天/7天/15天/30天长期），并可选同步贴吧全吧封禁。"""
+        """频道内禁言（仅限制在当前吧频内发言，不影响贴吧发帖）。"""
         client = self._require_client()
         mapped_key = "30d" if duration_key == "long" else duration_key
         duration = BLOCK_DURATION_MAP.get(mapped_key, ChatroomBlockDuration.DAY_1)
         res = await client.block_chatroom_user(fid, room_id, user_id, duration=duration)
         if _get_err(res):
-            raise RuntimeError(f"吧频禁言失败：{_get_err(res)}")
+            raise RuntimeError(f"频道内禁言失败：{_get_err(res)}")
+        return {"ok": True}
 
-        forum_block_msg = ""
-        if also_forum_block and fid:
-            forum_days = 10 if mapped_key in ("15d", "30d") else (3 if mapped_key == "7d" else 1)
-            try:
-                fres = await client.block(fid, user_id, day=forum_days, reason=reason or "吧频违规封禁")
-                if _get_err(fres):
-                    forum_block_msg = f"（吧频已禁言，但贴吧全吧封禁失败：{_get_err(fres)}）"
-                else:
-                    forum_block_msg = f"（已同步贴吧封禁 {forum_days} 天）"
-            except Exception as exc:
-                forum_block_msg = f"（吧频已禁言，但贴吧全吧封禁异常：{exc}）"
-
-        return {"ok": True, "detail": forum_block_msg}
+    async def forum_block_user(
+        self,
+        fid: int,
+        user_id: int,
+        day: int = 1,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        """贴吧封禁（限制在该贴吧内发帖与回帖，支持 1 / 3 / 10 天，需吧务权限）。"""
+        client = self._require_client()
+        if not fid or not user_id:
+            raise ValueError("缺少贴吧 fid 或用户 user_id")
+        valid_day = 10 if day >= 10 else (3 if day >= 3 else 1)
+        res = await client.block(fid, user_id, day=valid_day, reason=reason.strip() or "违反吧规")
+        if _get_err(res):
+            raise RuntimeError(f"贴吧封禁失败：{_get_err(res)}")
+        return {"ok": True, "day": valid_day}
 
     async def unblock_user(self, fid: int, room_id: int, user_id: int = 0, portrait: str = "") -> dict[str, Any]:
         client = self._require_client()

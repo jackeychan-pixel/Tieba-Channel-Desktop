@@ -6,7 +6,7 @@
 
 前往 [Releases 页面](https://github.com/jackeychan-pixel/Tieba-Channel-Desktop/releases/latest) 或直接点击下方链接下载 Windows 独立可执行文件，下载后双击即可运行：
 
-- **[下载 TiebaChannel.exe (v1.2.0)](https://github.com/jackeychan-pixel/Tieba-Channel-Desktop/releases/download/v1.2.0/TiebaChannel.exe)**（Windows 10 / 11，独立单文件，不含任何个人数据）
+- **[下载 TiebaChannel.exe (v1.2.1)](https://github.com/jackeychan-pixel/Tieba-Channel-Desktop/releases/download/v1.2.1/TiebaChannel.exe)**（Windows 10 / 11，独立单文件，不含任何个人数据）
 
 ## 功能特性
 
@@ -28,7 +28,7 @@
   - 支持点击消息右侧 **「只看TA」** 或顶部 **🔍 筛选栏**，按成员下拉列表、昵称/UID、发言关键词及 **指定时间段跳转/区间过滤** 快速检索历史消息。
 - **吧频管理员、机器人与吧务管理**
   - 展示当前吧频的**管理员 / 贴吧吧务团队**（点击可一键筛选该管理员历史发言）。
-  - 管理员专属操作：支持**撤回二次确认防手误**、**批量撤回特定成员消息**、**封禁 1 天 / 长期封禁（30天）**并可选同步贴吧全吧封禁，以及查看禁言列表与一键解禁。
+  - 管理员专属操作：支持**撤回二次确认防手误**、**批量撤回特定成员消息**，明确区分 **🔇 频道内禁言（仅吧频，1小时~30天）** 与 **🚫 贴吧封禁（全吧发帖回帖，1/3/10天及 10天循环自动续封）**，并支持查看频道禁言列表、一键解禁与管理循环封禁任务。
 - **现代桌面体验**
   - 原生 Windows Edge WebView2 窗口，支持深色 / 浅色双主题切换，也可使用 `--web` 参数在浏览器中运行。
 
