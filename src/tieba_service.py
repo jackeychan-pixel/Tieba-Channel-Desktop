@@ -23,7 +23,7 @@ from aiotieba.const import APP_BASE_HOST, CHAT_VERSION
 from aiotieba.core import CHAT_APPID, CHAT_SDK_VERSION
 from aiotieba.enums import ChatroomBlockDuration, ReqUInfo
 from aiotieba.helper import pack_json
-from aiotieba.helper.crypto import APP_SALT, bduk2user_id, sign
+from aiotieba.helper.crypto import APP_SALT, bduk2user_id, sign, user_id2bduk
 
 from .config import get_app_data_dir
 
@@ -302,7 +302,39 @@ def _is_withdrawn_msg(
 def _extract_quote_info(
     content: dict[str, Any], inner: dict[str, Any], body: dict[str, Any], ext: dict[str, Any]
 ) -> dict[str, Any] | None:
-    """提取贴吧吧频消息中的引用回复信息（被引用发送者、被引用文本、被引用 msg_id）。"""
+    """提取贴吧吧频消息中的引用回复信息（优先解析百度吧频原生 inner.re_data）。"""
+    # 0. 优先解析百度贴吧吧频真实引用结构：inner.re_data
+    re_data = inner.get("re_data")
+    if isinstance(re_data, str) and re_data.strip().startswith("{"):
+        re_data = _try_json_loads(re_data)
+    if isinstance(re_data, dict) and re_data:
+        r_mid = _safe_int(re_data.get("re_msg_id") or re_data.get("msg_id"))
+        r_nick = str(re_data.get("re_nickname") or re_data.get("re_name") or "").strip()
+        r_uid = 0
+        r_bduk = str(re_data.get("re_baidu_uk") or "").strip()
+        if r_bduk:
+            try:
+                r_uid = int(bduk2user_id(r_bduk))
+            except Exception:
+                r_uid = 0
+        r_body_raw = re_data.get("re_content_body")
+        r_body = _try_json_loads(r_body_raw) if isinstance(r_body_raw, str) else (r_body_raw if isinstance(r_body_raw, dict) else {})
+        r_text = str(r_body.get("text") or r_body.get("content") or (r_body_raw if isinstance(r_body_raw, str) and not r_body else "") or "").strip()
+        # 百度 re_content_body.text 通常形如 "循循守月ヮ: [图片]"，去掉重复的 "昵称: " 前缀让展示更干净
+        if r_nick and r_text:
+            for sep in (": ", "：", ":"):
+                prefix = f"{r_nick}{sep}"
+                if r_text.startswith(prefix):
+                    r_text = r_text[len(prefix):].strip()
+                    break
+        if r_text or r_mid:
+            return {
+                "msg_id": r_mid,
+                "user_id": r_uid,
+                "user_name": r_nick,
+                "text": r_text,
+            }
+
     quote_keys = (
         "quote", "quote_info", "quote_msg", "quote_content",
         "reply", "reply_info", "reply_msg", "reply_to",
@@ -1652,6 +1684,7 @@ class TiebaChannelService:
         text: str,
         at_user_ids: list[int] | None = None,
         robot: int = -1,
+        reply_to_msg_id: int = 0,
     ) -> dict[str, Any]:
         client = self._require_client()
         clean_text = text.strip()
@@ -1666,6 +1699,17 @@ class TiebaChannelService:
             except Exception:
                 pass
 
+        # 若为引用回复某条特定消息，构造带原生 inner.re_data 的 BLCP 消息包
+        if reply_to_msg_id:
+            return await self._send_reply_message(
+                room_id=room_id,
+                fid=fid,
+                text=clean_text,
+                reply_to_msg_id=reply_to_msg_id,
+                at_user_ids=at_user_ids,
+                robot=robot,
+            )
+
         res = await client.send_chatroom_msg(
             chatroom_id=room_id,
             fid=fid,
@@ -1677,6 +1721,129 @@ class TiebaChannelService:
             raise RuntimeError(f"发送失败：{_get_err(res)}")
 
         # 立即触发一次同步，确保自己发送的消息立刻显示真实 msg_id
+        await asyncio.sleep(0.25)
+        await self._sync_room_messages(room_id, push_new=True)
+        return {"ok": True}
+
+    async def _send_reply_message(
+        self,
+        room_id: int,
+        fid: int,
+        text: str,
+        reply_to_msg_id: int,
+        at_user_ids: list[int] | None = None,
+        robot: int = -1,
+    ) -> dict[str, Any]:
+        """发送带有百度原生 re_data 引用字段的吧频回复消息（手机端与电脑端均可原生显示灰字引用）。"""
+        client = self._require_client()
+        target_ser = self._load_room_history(room_id).get(int(reply_to_msg_id))
+        target_raw = self._raw_msg_cache.get(room_id, {}).get(int(reply_to_msg_id))
+        if not target_ser and not target_raw:
+            raise RuntimeError("未找到要引用的原消息")
+
+        target_uid = int((target_ser or {}).get("user_id") or (target_raw.user_id if target_raw else 0))
+        target_nick = str(
+            (target_ser or {}).get("sender", {}).get("nick_name")
+            or f"吧友 {target_uid}"
+        ).strip()
+        target_msg_key = str(
+            (target_ser or {}).get("msg_key")
+            or (target_raw.msg_key if target_raw else "")
+        )
+        is_target_img = bool((target_ser or {}).get("images"))
+        target_preview = str((target_ser or {}).get("text") or "").strip()
+        if not target_preview:
+            if is_target_img:
+                target_preview = "[图片]"
+            elif (target_ser or {}).get("share_card"):
+                target_preview = f"[贴子]{(target_ser or {})['share_card'].get('title', '')}"
+            else:
+                target_preview = "[消息]"
+        target_preview = target_preview.replace("\n", " ")[:60]
+
+        # 提取或计算被引用者的 baidu_uk
+        target_bduk = ""
+        if target_raw and target_raw.content:
+            env = _parse_msg_envelope(target_raw.content)
+            target_bduk = str(env["inner"].get("baidu_uk") or "").strip()
+        if not target_bduk and target_uid:
+            try:
+                target_bduk = user_id2bduk(target_uid)
+            except Exception:
+                target_bduk = ""
+
+        # 确保 BLCP 与账号基础信息初始化
+        if not client.account.user.user_id:
+            await client.get_self_info(ReqUInfo.BASIC | ReqUInfo.NICK_NAME_NEW)
+        if not client.account.user.nick_name_new:
+            await client.get_self_info(ReqUInfo.NICK_NAME_NEW)
+        if getattr(client._blcp_core.status, "name", "") != "LOGGED_IN":
+            await client.join_chatroom(room_id)
+            self._joined_rooms.add(room_id)
+            self._blcp_connected = True
+
+        # 获取本吧等级
+        level = 1
+        try:
+            uinfo = await client.get_user_forum_info(fid, client.account.user.user_id)
+            if not _get_err(uinfo) and getattr(uinfo, "level", 0):
+                level = int(uinfo.level)
+        except Exception:
+            pass
+
+        # 构造 @ 数据（自动包含被回复人）
+        merged_at_uids: list[int] = list(at_user_ids or [])
+        if target_uid and target_uid not in merged_at_uids:
+            merged_at_uids.insert(0, target_uid)
+
+        at_data = []
+        for idx, uid in enumerate(merged_at_uids):
+            try:
+                u = await client.get_user_info(uid, ReqUInfo.NICK_NAME_NEW | ReqUInfo.PORTRAIT)
+                at_data.append({
+                    "at_type": "user",
+                    "at_baidu_uk": user_id2bduk(uid),
+                    "at_name": u.nick_name or target_nick,
+                    "at_portrait": u.portrait,
+                    "position": str(idx),
+                })
+            except Exception:
+                pass
+
+        # 与手机端一致：若正文未以 @被回复人 开头，自动补上 @昵称 前缀
+        final_text = text
+        if target_nick and not final_text.startswith(f"@{target_nick}"):
+            final_text = f"@{target_nick} {final_text}"
+
+        req_data = construct_chatroom_msg_data(
+            client._blcp_core,
+            chatroom_id=room_id,
+            text=final_text,
+            fid=fid,
+            level=level,
+            atdata=at_data or None,
+            robot=robot,
+        )
+
+        # 注入百度原生 inner.re_data 引用结构
+        outer_content = json.loads(req_data["content"])
+        inner_text = json.loads(outer_content["text"])
+        inner_text["re_data"] = {
+            "re_ext": pack_json({"msg_type": 2 if is_target_img else 1}, ensure_ascii=False),
+            "re_baidu_uk": target_bduk,
+            "re_msg_id": str(reply_to_msg_id),
+            "re_nickname": target_nick,
+            "re_content_body": pack_json({"text": f"{target_nick}: {target_preview}"}, ensure_ascii=False),
+            "re_content_type": "0",
+            "re_msg_key": target_msg_key,
+        }
+        outer_content["text"] = pack_json(inner_text, ensure_ascii=False)
+        req_data["content"] = pack_json(outer_content, ensure_ascii=False)
+
+        res = await send_chatroom_blcp_request(client._blcp_core, req_data)
+        if _get_err(res):
+            raise RuntimeError(f"发送引用回复失败：{_get_err(res)}")
+
         await asyncio.sleep(0.25)
         await self._sync_room_messages(room_id, push_new=True)
         return {"ok": True}

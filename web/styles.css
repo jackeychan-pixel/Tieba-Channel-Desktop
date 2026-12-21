@@ -1869,6 +1869,32 @@ button {
   word-break: break-word;
 }
 
+/* 输入框上方引用回复预览条 */
+.pending-reply-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  border-left: 3px solid var(--accent);
+  background: var(--bg-elevated);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.pending-reply-icon {
+  color: var(--accent);
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.pending-reply-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .divider {
   height: 1px;
   background: var(--border);

@@ -456,12 +456,14 @@ class ChannelWebServer:
             text = str(body.get("text") or "")
             at_user_ids = [int(uid) for uid in (body.get("at_user_ids") or []) if int(uid) > 0]
             robot = int(body.get("robot") if body.get("robot") is not None else -1)
+            reply_to_msg_id = int(body.get("reply_to_msg_id") or 0)
             result = await self.service.send_message(
                 room_id=room_id,
                 fid=fid,
                 text=text,
                 at_user_ids=at_user_ids,
                 robot=robot,
+                reply_to_msg_id=reply_to_msg_id,
             )
             return _json_ok(result)
         except Exception as exc:

@@ -104,6 +104,7 @@
     loadingOlder: false,
     atTargets: [], // [{ user_id, nick_name }]
     robotSkill: null, // { botUserId, botName, skillType, skillName }
+    replyTarget: null, // { msg_id, user_name, preview }
     pendingImageFile: null, // File object
     pendingImageObjectUrl: "",
     pendingBlockUser: null, // { user_id, nick_name }
@@ -507,6 +508,7 @@
       state.loadingOlder = false;
       state.atTargets = [];
       state.robotSkill = null;
+      clearReplyTarget();
       state.filterMemberKey = "";
       state.filterMemberText = "";
       state.filterKeyword = "";
@@ -730,6 +732,11 @@
     const reactionsHtml = reactionsInner ? `<div class="msg-reactions">${reactionsInner}</div>` : "";
 
     const actions = [];
+    if (!m.is_withdrawn) {
+      actions.push(
+        `<button class="msg-action-btn" data-action="reply" data-msg-id="${m.msg_id}" title="引用回复这条消息">↩ 回复</button>`
+      );
+    }
     if (m.user_id) {
       actions.push(
         `<button class="msg-action-btn" data-action="at" data-uid="${m.user_id}" data-name="${escapeHtml(nick)}">@TA</button>`
@@ -1167,6 +1174,30 @@
     }
   }
 
+  /* ---------- 引用回复目标管理 ---------- */
+  function setReplyTarget(msgObj) {
+    if (!msgObj) return;
+    const nick = msgObj.sender?.nick_name || (msgObj.user_id ? `吧友 ${msgObj.user_id}` : "用户");
+    const preview =
+      (msgObj.text && msgObj.text.trim()) ||
+      (msgObj.images && msgObj.images.length ? "[图片]" : "") ||
+      (msgObj.share_card ? `[贴子]${msgObj.share_card.title || ""}` : "[消息]");
+    state.replyTarget = {
+      msg_id: msgObj.msg_id,
+      user_name: nick,
+      preview: preview.replace(/\s+/g, " ").slice(0, 60),
+    };
+    $("pendingReplyText").textContent = `回复 ${nick}：${state.replyTarget.preview}`;
+    $("pendingReplyBar").classList.remove("hidden");
+    $("inputMessage").focus();
+  }
+
+  function clearReplyTarget() {
+    state.replyTarget = null;
+    $("pendingReplyText").textContent = "";
+    $("pendingReplyBar").classList.add("hidden");
+  }
+
   /* ---------- 表情收藏夹与图片下载 ---------- */
   function renderFavoriteStickers() {
     const list = state.favoriteStickers || [];
@@ -1313,12 +1344,14 @@
             text,
             at_user_ids: atUserIds,
             robot,
+            reply_to_msg_id: state.replyTarget ? state.replyTarget.msg_id : 0,
           }),
         });
         textarea.value = "";
         textarea.style.height = "auto";
         state.atTargets = [];
         state.robotSkill = null;
+        clearReplyTarget();
         renderComposerTags();
       }
     } catch (err) {
@@ -1838,7 +1871,11 @@
       const btn = e.target.closest("[data-action]");
       if (!btn || !state.currentRoom) return;
       const action = btn.dataset.action;
-      if (action === "at") {
+      if (action === "reply") {
+        const mid = Number(btn.dataset.msgId);
+        const msgObj = state.messages.find((m) => m.msg_id === mid);
+        if (msgObj) setReplyTarget(msgObj);
+      } else if (action === "at") {
         addAtTarget(Number(btn.dataset.uid), btn.dataset.name);
       } else if (action === "filter-user") {
         const uid = Number(btn.dataset.uid || 0);
@@ -2089,6 +2126,7 @@
       if (file) setPendingImage(file);
     });
     $("btnClearPendingImage").addEventListener("click", clearPendingImage);
+    $("btnClearPendingReply").addEventListener("click", clearReplyTarget);
 
     inputMsg.addEventListener("paste", (e) => {
       const items = e.clipboardData?.items;
